@@ -463,6 +463,7 @@ class RTMRunnerMixin:
                         eps=float(imaging.illumination_epsilon),
                         normalize=(bool(imaging.normalize_by_illumination)
                                    and not self._rtm_illum_missing),
+                        illumination_available=not self._rtm_illum_missing,
                     )
                 except Exception as qerr:  # noqa: BLE001
                     print(f"[rtm] live QC skipped at batch {local_idx + 1}: {qerr}")
@@ -577,6 +578,7 @@ class RTMRunnerMixin:
                     suffix="",
                     eps=eps,
                     normalize=bool(imaging.normalize_by_illumination) and illum_ok,
+                    illumination_available=illum_ok,
                 )
                 artifacts.extend(qc_artefacts)
             except Exception as qerr:  # noqa: BLE001

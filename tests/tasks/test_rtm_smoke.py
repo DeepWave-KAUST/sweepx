@@ -335,3 +335,7 @@ def test_rtm_on_eager_writes_an_unnormalised_image(tmp_path):
     with np.load(out / "rtm_result.npz") as z:
         assert not bool(z["illumination_available"])
         assert "source_illumination" not in z.files
+    qc = result.task_dir / "qc"
+    assert (qc / "rtm_image.png").exists()
+    assert not (qc / "illumination.png").exists()
+    assert not (qc / "rtm_image_per_shot_normalised.png").exists()
