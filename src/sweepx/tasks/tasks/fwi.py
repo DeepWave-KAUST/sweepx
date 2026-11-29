@@ -1320,9 +1320,15 @@ class FWIRunnerMixin:
             # shots in one call allocates an adjoint workspace for the whole
             # batch and OOMs on large OBN surveys; the per-shot obs are
             # independent, so concatenating chunk outputs is exact. Chunk by
-            # ``batchsize`` (the training shot batch); wavelet is shared.
+            # ``batchsize`` (the training shot batch), or for RTM -- whose spec
+            # has no ``batchsize`` -- by ``imaging.shots_per_batch``; without
+            # that fallback RTM made every shot in one forward (114 Marmousi
+            # shots x 10 s: a 6 GB record, out of memory on a laptop GPU).
             _n_src = int(mod_sources.shape[0])
-            _cn = max(1, int(getattr(spec, "batchsize", 0) or _n_src))
+            _cn = (getattr(spec, "batchsize", None)
+                   or getattr(getattr(spec, "imaging", None), "shots_per_batch", None)
+                   or _n_src)
+            _cn = max(1, int(_cn))
             if _cn >= _n_src:
                 obs = solver(mod_wavelet, mod_sources, mod_receivers,
                              models=true_in_order).detach().cpu()
@@ -1336,6 +1342,8 @@ class FWIRunnerMixin:
                     _obs_parts.append(_part)
                     if dev.type == "cuda":
                         torch.cuda.empty_cache()
+                    elif dev.type == "mps":
+                        torch.mps.empty_cache()
                 obs = torch.cat(_obs_parts, dim=0)
         del true_in_order
         if dev.type == "cuda":

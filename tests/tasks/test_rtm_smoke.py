@@ -339,3 +339,29 @@ def test_rtm_on_eager_writes_an_unnormalised_image(tmp_path):
     assert (qc / "rtm_image.png").exists()
     assert not (qc / "illumination.png").exists()
     assert not (qc / "rtm_image_per_shot_normalised.png").exists()
+
+
+def test_rtm_synthetic_obs_is_chunked_by_shots_per_batch(tmp_path, monkeypatch):
+    """RTMSpec has no ``batchsize``, so the shared obs generator used to fall
+    back to one forward over EVERY shot (the 04 Marmousi example: a 6 GB record,
+    out of memory on a laptop GPU). It now chunks by imaging.shots_per_batch."""
+    import torch
+    import yaml as _yaml
+    from sweep.propagator.torch import PropTorch
+
+    no_grad_batches = []
+    forward = PropTorch.forward
+
+    def spy(self, wavelet, sources, *a, **k):
+        if not torch.is_grad_enabled():
+            no_grad_batches.append(int(len(sources)))
+        return forward(self, wavelet, sources, *a, **k)
+
+    monkeypatch.setattr(PropTorch, "forward", spy)
+    spec = _tiny_rtm_dict(tmp_path)
+    spec["imaging"]["shots_per_batch"] = 1
+    yaml_path = tmp_path / "rtm_chunk.yaml"
+    yaml_path.write_text(_yaml.safe_dump(spec, sort_keys=False))
+    result = TaskRunner().run(load_task(yaml_path))
+    assert result.status.state == "success", result.status.error
+    assert len(no_grad_batches) >= 3 and max(no_grad_batches) == 1, no_grad_batches
