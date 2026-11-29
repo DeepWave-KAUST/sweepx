@@ -14,11 +14,30 @@ def _make_task_id(task_type: str, override: str | None) -> str:
     return f"{task_type}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
 
 
+def _auto_device() -> "torch.device":
+    """``device: auto``: CUDA, else Apple's MPS, else the CPU.
+
+    MPS only for a single process: gloo, the CPU-side collective backend a
+    multi-rank run on a Mac would use, cannot reduce MPS tensors.
+    """
+    import os
+
+    import torch
+
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    mps = getattr(torch.backends, "mps", None)
+    if (mps is not None and mps.is_available()
+            and int(os.environ.get("WORLD_SIZE", "1")) <= 1):
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
 def _resolve_device(device: str) -> "torch.device":
     import torch
 
     if device == "auto":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return _auto_device()
     return torch.device(device)
 
 

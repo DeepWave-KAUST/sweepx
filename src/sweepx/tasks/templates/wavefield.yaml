@@ -12,7 +12,7 @@
 task_type: wavefield
 output_dir: ./sweep_runs          # run dirs are created underneath
 # task_id: my_wavefield           # default: <task_type>-<timestamp>
-device: auto                      # auto | cpu | cuda | cuda:0
+device: auto                      # auto (cuda > mps > cpu) | cpu | cuda | cuda:0 | mps
 seed: 0
 
 # ---- grid -------------------------------------------------------------------

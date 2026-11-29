@@ -2210,7 +2210,7 @@ class BaseTaskSpec(_Forbid):
     # installed package). Pick any other name when overriding.
     output_dir: Path = Path("./sweep_runs")
     seed: int = 0
-    device: str = "auto"  # "auto" | "cpu" | "cuda" | "cuda:N"
+    device: str = "auto"  # "auto" (cuda > mps > cpu) | "cpu" | "cuda" | "cuda:N" | "mps"
 
 
 class IntrospectSpec(BaseTaskSpec):

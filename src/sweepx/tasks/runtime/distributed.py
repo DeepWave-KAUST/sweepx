@@ -218,14 +218,16 @@ def cleanup_distributed(info: DistInfo) -> None:
 def resolve_dist_device(device_str: str, local_rank_: int) -> "torch.device":
     """Map a config string to a ``torch.device`` honouring this rank's local index.
 
-    - ``"auto"``: cuda:LOCAL_RANK if CUDA is available, else cpu.
+    - ``"auto"``: cuda:LOCAL_RANK if CUDA is available, else mps (one process
+      only), else cpu.
     - ``"cuda"`` (no index): cuda:LOCAL_RANK.
     - ``"cuda:N"`` / ``"cpu"``: honoured verbatim.
     """
     if device_str == "auto":
         if torch.cuda.is_available():
             return torch.device(f"cuda:{local_rank_}")
-        return torch.device("cpu")
+        from sweepx.tasks._helpers.util import _auto_device
+        return _auto_device()           # mps for a single process, else cpu
     dev = torch.device(device_str)
     if dev.type == "cuda" and dev.index is None and torch.cuda.is_available():
         return torch.device(f"cuda:{local_rank_}")

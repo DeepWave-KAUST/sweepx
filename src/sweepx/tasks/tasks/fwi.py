@@ -1815,14 +1815,18 @@ class FWIRunnerMixin:
         # ``solver.source_illumination`` / ``receiver_illumination`` — those
         # are a feature of the compiled C kernel. Warn once per train step
         # so the user isn't silently running a no-op precondition.
-        if illum_on and dist_info.is_root and getattr(spec.backend, "impl", "eager") == "eager":
+        # The spec may say impl='c' and still run eager (no CUDA GPU and no CPU
+        # host core, e.g. macOS): ask the solver that actually runs.
+        runs_eager = (getattr(spec.backend, "impl", "eager") == "eager"
+                      or getattr(solver, "impl", "c") != "c")
+        if illum_on and dist_info.is_root and runs_eager:
             if not getattr(self, "_illum_eager_warned", False):
                 print(
                     "[illum] WARN: illumination_precondition is enabled but "
-                    "spec.backend.impl='eager' — the eager autograd backend "
+                    "the solver runs impl='eager' — the eager autograd backend "
                     "does not populate solver.source_illumination / "
                     "receiver_illumination, so the precondition is a no-op. "
-                    "Switch to backend.impl='c' for the production path."
+                    "impl='c' (a CUDA GPU, or the CPU host core on Linux) is the production path."
                 )
                 self._illum_eager_warned = True
         if reparam_net is None or reparam_mode == "single_step":

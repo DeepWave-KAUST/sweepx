@@ -312,3 +312,26 @@ def test_rtm_counts_and_reports_a_partial_failure(tmp_path, monkeypatch, capsys)
     assert result.status.summary["n_failed"] == 1
     assert result.status.summary["n_batches"] == 3
     assert "WARNING: 1 of 3 shot batches FAILED" in capsys.readouterr().out
+
+
+def test_rtm_on_eager_writes_an_unnormalised_image(tmp_path):
+    """impl='eager' computes no illumination (only the compiled core does), which
+    is the only backend on a Mac. RTM used to fail every batch on it ("backend did
+    not expose solver.source_illumination"); it now writes the image, marks it
+    unnormalised, and writes no illumination files."""
+    import numpy as np
+    import yaml as _yaml
+
+    yaml_path = tmp_path / "rtm_eager.yaml"
+    yaml_path.write_text(_yaml.safe_dump(_tiny_rtm_dict(tmp_path), sort_keys=False))
+    result = TaskRunner().run(load_task(yaml_path))
+    assert result.status.state == "success", result.status.error
+    out = result.task_dir / "output"
+    image = np.load(out / "rtm_image.npy")
+    assert np.all(np.isfinite(image)) and np.abs(image).max() > 0
+    assert not (out / "source_illumination.npy").exists()
+    assert not (out / "receiver_illumination.npy").exists()
+    np.testing.assert_array_equal(np.load(out / "rtm_image_normalised.npy"), image)
+    with np.load(out / "rtm_result.npz") as z:
+        assert not bool(z["illumination_available"])
+        assert "source_illumination" not in z.files
