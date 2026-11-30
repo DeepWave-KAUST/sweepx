@@ -315,6 +315,9 @@ class RTMRunnerMixin:
 
         # ---- 6) Accumulators -------------------------------------------------
         full_shape = tuple(int(v) for v in shape)
+        # Set by _rtm_process_batch when the backend computes no illumination
+        # (impl='eager', e.g. on a Mac): the image is then left unnormalised.
+        self._rtm_illum_missing = False
         gradient_sum = np.zeros(full_shape, dtype=np.float32)
         rtm_sum = np.zeros(full_shape, dtype=np.float32)
         source_illum_sum = np.zeros(full_shape, dtype=np.float32)
@@ -458,7 +461,9 @@ class RTMRunnerMixin:
                         qc_dir=qc_dir,
                         suffix="_latest",
                         eps=float(imaging.illumination_epsilon),
-                        normalize=bool(imaging.normalize_by_illumination),
+                        normalize=(bool(imaging.normalize_by_illumination)
+                                   and not self._rtm_illum_missing),
+                        illumination_available=not self._rtm_illum_missing,
                     )
                 except Exception as qerr:  # noqa: BLE001
                     print(f"[rtm] live QC skipped at batch {local_idx + 1}: {qerr}")
@@ -510,10 +515,13 @@ class RTMRunnerMixin:
         if dist_info.is_root:
             np.save(out_dir / "fwi_gradient_image.npy", gradient_sum)
             np.save(out_dir / "rtm_image.npy", rtm_sum)
-            np.save(out_dir / "source_illumination.npy", source_illum_sum)
-            np.save(out_dir / "receiver_illumination.npy", receiver_illum_sum)
+            illum_ok = not self._rtm_illum_missing
+            if illum_ok:
+                np.save(out_dir / "source_illumination.npy", source_illum_sum)
+                np.save(out_dir / "receiver_illumination.npy", receiver_illum_sum)
             eps = float(imaging.illumination_epsilon)
-            denom = np.sqrt(np.maximum(source_illum_sum * receiver_illum_sum, 0.0) + eps)
+            denom = (np.sqrt(np.maximum(source_illum_sum * receiver_illum_sum, 0.0) + eps)
+                     if illum_ok else np.float32(1.0))       # eager: unnormalised
             grad_norm = (gradient_sum / denom).astype(np.float32)
             rtm_norm = (rtm_sum / denom).astype(np.float32)
             np.save(out_dir / "fwi_gradient_image_normalised.npy", grad_norm)
@@ -531,8 +539,9 @@ class RTMRunnerMixin:
                 out_dir / "rtm_result.npz",
                 fwi_gradient_image=gradient_sum,
                 rtm_image=rtm_sum,
-                source_illumination=source_illum_sum,
-                receiver_illumination=receiver_illum_sum,
+                **({"source_illumination": source_illum_sum,
+                    "receiver_illumination": receiver_illum_sum} if illum_ok else {}),
+                illumination_available=np.bool_(illum_ok),
                 fwi_gradient_image_normalised=grad_norm,
                 rtm_image_normalised=rtm_norm,
                 fwi_gradient_image_per_shot_normalised=gradient_per_shot_norm_sum,
@@ -548,8 +557,8 @@ class RTMRunnerMixin:
             artifacts.extend([
                 out_dir / "fwi_gradient_image.npy",
                 out_dir / "rtm_image.npy",
-                out_dir / "source_illumination.npy",
-                out_dir / "receiver_illumination.npy",
+                *([out_dir / "source_illumination.npy",
+                   out_dir / "receiver_illumination.npy"] if illum_ok else []),
                 out_dir / "fwi_gradient_image_normalised.npy",
                 out_dir / "rtm_image_normalised.npy",
                 out_dir / "fwi_gradient_image_per_shot_normalised.npy",
@@ -568,7 +577,8 @@ class RTMRunnerMixin:
                     qc_dir=qc_dir,
                     suffix="",
                     eps=eps,
-                    normalize=bool(imaging.normalize_by_illumination),
+                    normalize=bool(imaging.normalize_by_illumination) and illum_ok,
+                    illumination_available=illum_ok,
                 )
                 artifacts.extend(qc_artefacts)
             except Exception as qerr:  # noqa: BLE001
@@ -879,19 +889,29 @@ class RTMRunnerMixin:
         sill_attr = getattr(chunk_solver, "source_illumination", None)
         rill_attr = getattr(chunk_solver, "receiver_illumination", None)
         if sill_attr is None or rill_attr is None:
-            raise RuntimeError(
-                "[rtm] backend did not expose solver.source_illumination / "
-                "receiver_illumination after backward. Confirm backend.impl='c' "
-                "(the eager autograd backend does not populate these)."
+            if getattr(chunk_solver, "impl", "c") == "c":
+                raise RuntimeError(
+                    "[rtm] backend did not expose solver.source_illumination / "
+                    "receiver_illumination after backward, although it runs impl='c'."
+                )
+            # impl='eager' (no CUDA GPU and no CPU host core, e.g. macOS):
+            # illumination comes only from the compiled core. The gradient is
+            # still the RTM image; it just stays unnormalised.
+            if not self._rtm_illum_missing and dist_info.is_root:
+                print("[rtm] WARNING: impl='eager' computes no illumination (only "
+                      "impl='c' does), so the image is NOT illumination-normalised: "
+                      "the *_normalised outputs equal the raw image and no "
+                      "source/receiver_illumination.npy is written.", flush=True)
+            self._rtm_illum_missing = True
+            src_illum = rec_illum = None
+        else:
+            target_shape = tuple(int(v) for v in local_vp.shape)
+            src_illum = _crop_padded_volume_to_model(
+                sill_attr.detach(), target_shape, spec.physics,
             )
-
-        target_shape = tuple(int(v) for v in local_vp.shape)
-        src_illum = _crop_padded_volume_to_model(
-            sill_attr.detach(), target_shape, spec.physics,
-        )
-        rec_illum = _crop_padded_volume_to_model(
-            rill_attr.detach(), target_shape, spec.physics,
-        )
+            rec_illum = _crop_padded_volume_to_model(
+                rill_attr.detach(), target_shape, spec.physics,
+            )
 
         # RTM image == FWI gradient under the chosen matching loss.  Keep the
         # two output arrays identical so downstream consumers that expect the
@@ -902,8 +922,9 @@ class RTMRunnerMixin:
         # ---- Scatter local batch products into the full-grid accumulators ----
         gradient_sum[vp_slice] += gradient_local
         rtm_sum[vp_slice] += rtm_image
-        source_illum_sum[vp_slice] += src_illum
-        receiver_illum_sum[vp_slice] += rec_illum
+        if src_illum is not None:
+            source_illum_sum[vp_slice] += src_illum
+            receiver_illum_sum[vp_slice] += rec_illum
 
         # Per-shot illumination-normalised contribution: divide this batch's
         # image by its OWN sqrt(S*R+eps) BEFORE adding to the stack. Cleans
@@ -913,7 +934,7 @@ class RTMRunnerMixin:
         # when the caller passes them.
         if gradient_per_shot_norm_sum is not None or rtm_per_shot_norm_sum is not None:
             eps_ps = float(imaging.illumination_epsilon)
-            denom_local = np.sqrt(
+            denom_local = np.float32(1.0) if src_illum is None else np.sqrt(
                 np.maximum(src_illum.astype(np.float64) * rec_illum.astype(np.float64), 0.0)
                 + eps_ps
             ).astype(np.float32)
@@ -951,12 +972,13 @@ class RTMRunnerMixin:
         # ---- Optional per-shot npz dump -------------------------------------
         if imaging.save_per_shot and dist_info.is_root:
             for k, shot_id in enumerate(np.asarray(batch_indices)):
+                illum = ({} if src_illum is None else
+                         dict(source_illumination=src_illum, receiver_illumination=rec_illum))
                 np.savez_compressed(
                     per_shot_dir / f"shot_{int(shot_id):05d}.npz",
                     gradient=gradient_local,
                     rtm_image=rtm_image,
-                    source_illumination=src_illum,
-                    receiver_illumination=rec_illum,
+                    **illum,
                     shot_id=np.int64(int(shot_id)),
                     z0=np.int32(z0), z1=np.int32(z1),
                     x0=np.int32(x0), x1=np.int32(x1),

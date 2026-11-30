@@ -19,7 +19,7 @@ task_type: forward          # which runner handles this file: forward /
                             # wavefield / fwi / lsrtm / rtm / introspect
 output_dir: ./sweep_runs    # run dirs go under here. RELATIVE PATHS RESOLVE
                             # AGAINST THIS FILE, not your shell's cwd.
-device: auto                # auto | cpu | cuda | cuda:N
+device: auto                # auto (cuda > mps > cpu) | cpu | cuda | cuda:N | mps
 seed: 0                     # seeds torch/numpy; matters as soon as anything
                             # stochastic is involved (shot batching, encoding)
 

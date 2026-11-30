@@ -315,8 +315,14 @@ def _save_rtm_qc_pngs(
     suffix: str = "",
     eps: float = 1.0e-6,
     normalize: bool = True,
+    illumination_available: bool = True,
 ) -> list[Path]:
     """Write the standard RTM QC PNGs to ``qc_dir``.
+
+    ``illumination_available=False`` (impl='eager': only the compiled core
+    computes illumination) writes the raw images only -- no illumination
+    panel and no "illumination-normalised" panels, which would be the raw
+    image under a misleading title.
 
     ``suffix`` lets the live-update path emit ``*_latest.png`` without
     overwriting the final products.
@@ -395,6 +401,8 @@ def _save_rtm_qc_pngs(
     # shot's contribution was divided by its own illumination BEFORE the
     # stack, so deep / weakly-illuminated cells survive instead of being
     # drowned by the strong shallow energy in the global-normalised view.
+    if not illumination_available:
+        return paths
     if rtm_per_shot_norm_sum is not None:
         paths.append(_single_png(
             np.asarray(rtm_per_shot_norm_sum),
