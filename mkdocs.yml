@@ -102,7 +102,7 @@ extra:
       wide: true
       links:
         - label: Notebook
-          url: solver/notebooks/60_sem_tti3d/
+          url: solver/notebooks/sem/60_sem_tti3d/
         - label: SEM guide
           url: solver/user-guide/sem/
     - release: dev
@@ -120,7 +120,7 @@ extra:
         - label: SEM examples
           url: solver/examples/sem/
         - label: First notebook
-          url: solver/notebooks/50_sem_mesh_and_time_step/
+          url: solver/notebooks/sem/50_sem_mesh_and_time_step/
     - release: docs
       topic: Reference
       title: The governing equations on every equation page
@@ -169,6 +169,76 @@ plugins:
       include_source: true
       execute: false
       ignore_h1_titles: true
+  # The solver's example notebooks moved from notebooks/NN_name.ipynb into one
+  # folder per examples section (notebooks/<section>/NN_name.ipynb, sweep
+  # docs/notebooks/). These keep the old /solver/notebooks/NN_name/ URLs alive.
+  # A notebook moved again later: point its old entry at the new path too.
+  # Keys end in .md because the plugin only maps a markdown name to
+  # <name>/index.html; values are the notebooks' source paths, and a value
+  # that is not a page in the build is skipped with a warning.
+  - redirects:
+      redirect_maps:
+        solver/notebooks/01_fwi_acoustic_marmousi.md: solver/notebooks/fwi/01_fwi_acoustic_marmousi.ipynb
+        solver/notebooks/02_fwi_elastic_marmousi.md: solver/notebooks/fwi/02_fwi_elastic_marmousi.ipynb
+        solver/notebooks/03_fwi_multiscale.md: solver/notebooks/fwi/03_fwi_multiscale.ipynb
+        solver/notebooks/04_das_zhao_vs_mu.md: solver/notebooks/wavefields/04_das_zhao_vs_mu.ipynb
+        solver/notebooks/05_wavefield_vti.md: solver/notebooks/anisotropic/05_wavefield_vti.ipynb
+        solver/notebooks/06_wavefield_elastic.md: solver/notebooks/wavefields/06_wavefield_elastic.ipynb
+        solver/notebooks/07_memory_strategies.md: solver/notebooks/hpc/07_memory_strategies.ipynb
+        solver/notebooks/08_rtm_acoustic_marmousi.md: solver/notebooks/imaging/08_rtm_acoustic_marmousi.ipynb
+        solver/notebooks/09_solver_hyperparams.md: solver/notebooks/wavefields/09_solver_hyperparams.ipynb
+        solver/notebooks/10_wavefield_elastic_tti.md: solver/notebooks/anisotropic/10_wavefield_elastic_tti.ipynb
+        solver/notebooks/11_fwi_acoustic_overthrust_3d.md: solver/notebooks/fwi/11_fwi_acoustic_overthrust_3d.ipynb
+        solver/notebooks/12_multi_gpu.md: solver/notebooks/hpc/12_multi_gpu.ipynb
+        solver/notebooks/13_ifwi_siren.md: solver/notebooks/nn-fwi/13_ifwi_siren.ipynb
+        solver/notebooks/14_custom_gradient.md: solver/notebooks/imaging/14_custom_gradient.ipynb
+        solver/notebooks/15_wavefield_topography.md: solver/notebooks/wavefields/15_wavefield_topography.ipynb
+        solver/notebooks/16_adcig.md: solver/notebooks/imaging/16_adcig.ipynb
+        solver/notebooks/16_elastic_vector_reflectivity.md: solver/notebooks/wavefields/16_elastic_vector_reflectivity.ipynb
+        solver/notebooks/17_fwi_vrz_marmousi.md: solver/notebooks/fwi/17_fwi_vrz_marmousi.ipynb
+        solver/notebooks/18_extending_add_new_equation.md: solver/notebooks/extending/18_extending_add_new_equation.ipynb
+        solver/notebooks/19_fwi_boundary_dtype.md: solver/notebooks/hpc/19_fwi_boundary_dtype.ipynb
+        solver/notebooks/20_radiation_acoustic.md: solver/notebooks/sensitivity/20_radiation_acoustic.ipynb
+        solver/notebooks/21_radiation_elastic.md: solver/notebooks/sensitivity/21_radiation_elastic.ipynb
+        solver/notebooks/22_adcig_space_lag.md: solver/notebooks/imaging/22_adcig_space_lag.ipynb
+        solver/notebooks/23_batched_local_window_fwi.md: solver/notebooks/fwi/23_batched_local_window_fwi.ipynb
+        solver/notebooks/24_wavefield_per_edge_free_surface.md: solver/notebooks/wavefields/24_wavefield_per_edge_free_surface.ipynb
+        solver/notebooks/25_domain_decomposition.md: solver/notebooks/hpc/25_domain_decomposition.ipynb
+        solver/notebooks/26_dd_overthrust_3d.md: solver/notebooks/hpc/26_dd_overthrust_3d.ipynb
+        solver/notebooks/27_wavefield_elastic_tti_3d.md: solver/notebooks/anisotropic/27_wavefield_elastic_tti_3d.ipynb
+        solver/notebooks/28_wavefield_elastic_tti_2nd.md: solver/notebooks/anisotropic/28_wavefield_elastic_tti_2nd.ipynb
+        solver/notebooks/29_wavefield_visco_acoustic.md: solver/notebooks/wavefields/29_wavefield_visco_acoustic.ipynb
+        solver/notebooks/30_wavefield_visco_elastic.md: solver/notebooks/wavefields/30_wavefield_visco_elastic.ipynb
+        solver/notebooks/31_fwi_frequency_selection.md: solver/notebooks/fwi/31_fwi_frequency_selection.ipynb
+        solver/notebooks/32_rwi_acoustic_vs_lsrtm_gradient.md: solver/notebooks/imaging/32_rwi_acoustic_vs_lsrtm_gradient.ipynb
+        solver/notebooks/33_eager_vs_c.md: solver/notebooks/hpc/33_eager_vs_c.ipynb
+        solver/notebooks/34_lsrtm_qp_vti_tti.md: solver/notebooks/anisotropic/34_lsrtm_qp_vti_tti.ipynb
+        solver/notebooks/35_boundary_ring_compression.md: solver/notebooks/hpc/35_boundary_ring_compression.ipynb
+        solver/notebooks/38_kernels_poroelastic.md: solver/notebooks/sensitivity/38_kernels_poroelastic.ipynb
+        solver/notebooks/39_radiation_poroelastic.md: solver/notebooks/sensitivity/39_radiation_poroelastic.ipynb
+        solver/notebooks/40_wavefield_poroelastic.md: solver/notebooks/wavefields/40_wavefield_poroelastic.ipynb
+        solver/notebooks/41_fd_vs_sem_topography.md: solver/notebooks/sem/41_fd_vs_sem_topography.ipynb
+        solver/notebooks/42_fwi_acoustic_marmousi_sem.md: solver/notebooks/sem/42_fwi_acoustic_marmousi_sem.ipynb
+        solver/notebooks/43_sem_forward_backward.md: solver/notebooks/sem/43_sem_forward_backward.ipynb
+        solver/notebooks/44_sem_batched_local_window_fwi.md: solver/notebooks/sem/44_sem_batched_local_window_fwi.ipynb
+        solver/notebooks/45_lsrtm_elastic.md: solver/notebooks/imaging/45_lsrtm_elastic.ipynb
+        solver/notebooks/46_hessian_vector_product.md: solver/notebooks/sensitivity/46_hessian_vector_product.ipynb
+        solver/notebooks/47_sem_receivers.md: solver/notebooks/sem/47_sem_receivers.ipynb
+        solver/notebooks/48_sem_illumination.md: solver/notebooks/sem/48_sem_illumination.ipynb
+        solver/notebooks/49_sem_attenuation.md: solver/notebooks/sem/49_sem_attenuation.ipynb
+        solver/notebooks/50_sem_mesh_and_time_step.md: solver/notebooks/sem/50_sem_mesh_and_time_step.ipynb
+        solver/notebooks/51_sem_equations_and_models.md: solver/notebooks/sem/51_sem_equations_and_models.ipynb
+        solver/notebooks/52_sem_sources_and_receivers.md: solver/notebooks/sem/52_sem_sources_and_receivers.ipynb
+        solver/notebooks/53_sem_boundaries_and_snapshots.md: solver/notebooks/sem/53_sem_boundaries_and_snapshots.ipynb
+        solver/notebooks/54_sem_gradients_and_memory.md: solver/notebooks/sem/54_sem_gradients_and_memory.ipynb
+        solver/notebooks/55_sem_fluid_solid.md: solver/notebooks/sem/55_sem_fluid_solid.ipynb
+        solver/notebooks/56_sem_3d.md: solver/notebooks/sem/56_sem_3d.ipynb
+        solver/notebooks/57_sem_vti_and_biot.md: solver/notebooks/sem/57_sem_vti_and_biot.ipynb
+        solver/notebooks/58_sem_plane_wave.md: solver/notebooks/sem/58_sem_plane_wave.ipynb
+        solver/notebooks/59_sem_visco_elastic3d.md: solver/notebooks/sem/59_sem_visco_elastic3d.ipynb
+        solver/notebooks/60_sem_tti3d.md: solver/notebooks/sem/60_sem_tti3d.ipynb
+        solver/notebooks/61_sem_seafloor3d.md: solver/notebooks/sem/61_sem_seafloor3d.ipynb
+        solver/notebooks/62_wavefield_pseudoelastic_p.md: solver/notebooks/wavefields/62_wavefield_pseudoelastic_p.ipynb
   - git-revision-date-localized:
       enable_creation_date: true
       fallback_to_build_date: true

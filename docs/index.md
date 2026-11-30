@@ -44,31 +44,31 @@ hide:
 <h2 class="sweep-new__title">Recently shipped.</h2>
 <p class="sweep-new__lede">The latest user-visible additions across the stack. The badge says where each one lives: a released version you get from <code>pip install</code>, or <span class="sweep-new__badge sweep-new__badge--dev">dev</span> for what is merged but not yet on PyPI — these docs are built from the development branch.</p>
 <div class="sweep-new__grid">
-  <a class="sweep-new__card" href="solver/notebooks/41_fd_vs_sem_topography/">
+  <a class="sweep-new__card" href="solver/notebooks/sem/41_fd_vs_sem_topography/">
     <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
     <div class="sweep-new__name">Spectral elements</div>
     <div class="sweep-new__desc"><code>sweep.sem.PropSEM</code> solves on meshes fitted to the free surface, with <code>PropTorch</code>'s constructor and call: acoustic, elastic, fluid-solid and Biot poroelastic in 2-D, acoustic and elastic in 3-D, with C-PML, boundary saving and <code>impl='c'</code> kernels. <code>sweep list equations</code> lists them next to the finite-difference equations.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/40_wavefield_poroelastic/">
+  <a class="sweep-new__card" href="solver/notebooks/wavefields/40_wavefield_poroelastic/">
     <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
     <div class="sweep-new__name">Poroelastic waves</div>
     <div class="sweep-new__desc"><code>Biot</code>: 2-D low-frequency Biot waves, fast P, slow P and S in one wavefield, with gradients. The viscous drag is integrated exactly, so any permeability runs at the fast-P time step, and <code>biot_from_rock</code> builds the coefficients from rock properties.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/15_wavefield_topography/">
+  <a class="sweep-new__card" href="solver/notebooks/wavefields/15_wavefield_topography/">
     <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
     <div class="sweep-new__name">Elastic topography, rebuilt</div>
     <div class="sweep-new__desc"><code>ElasticCurvilinear</code> now follows Bartana, Xu &amp; Rickett: collocated fields and a self-adjoint operator that stays stable on every hill tried, where the old scheme blew up. Sources, receivers, snapshots and models all live on the physical grid. It replaces the APM free surface, now removed.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/34_lsrtm_qp_vti_tti/">
+  <a class="sweep-new__card" href="solver/notebooks/anisotropic/34_lsrtm_qp_vti_tti/">
     <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
     <div class="sweep-new__name">Anisotropic qP on the CUDA core</div>
     <div class="sweep-new__desc">The pure-qP <code>AcousticVTI</code> and <code>AcousticTTI</code> of Liang et al. (2023) run on <code>impl='c'</code> with full-storage and boundary-saving gradients, and gain Born / LSRTM forms, <code>AcousticVTIBorn</code> and <code>AcousticTTIBorn</code>, on both backends.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/45_lsrtm_elastic/">
+  <a class="sweep-new__card" href="solver/notebooks/imaging/45_lsrtm_elastic/">
     <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
     <div class="sweep-new__name">Elastic Born</div>
     <div class="sweep-new__desc"><code>ElasticBorn</code> models Born data for the 2-D first-order elastic equation (Li et al., 2019): the scattered field is the exact derivative of the <code>Elastic</code> step, on eager and <code>impl='c'</code>, with gradients for the vp, vs and rho perturbations and, on eager, the elastic RWI background gradient. The LSRTM equations are now named Born: <code>AcousticBorn</code>, <code>AcousticBorn3D</code>, <code>AcousticVTIBorn</code>, <code>AcousticTTIBorn</code>.</div>
