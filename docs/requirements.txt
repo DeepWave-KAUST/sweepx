@@ -7,5 +7,6 @@ mkdocs-multirepo-plugin>=0.8
 mkdocs-jupyter>=0.24
 mkdocstrings[python]>=0.26
 mkdocs-git-revision-date-localized-plugin>=1.2
+mkdocs-redirects>=1.2
 black>=24                     # mkdocstrings-python wraps signatures at line_length
 nbconvert>=7,<7.17            # >=7.17 dropped a filter mkdocs-jupyter still imports
