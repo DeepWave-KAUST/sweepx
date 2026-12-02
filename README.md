@@ -7,6 +7,7 @@ task runner and a natural-language agent, on top of the `sweep` wave-equation en
 [![Python](https://img.shields.io/pypi/pyversions/sweepx.svg)](https://pypi.org/project/sweepx/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-sweepx.deepwave.group-blue)](https://sweepx.deepwave.group/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24745929.svg)](https://doi.org/10.5281/zenodo.24745929)
 
 ```bash
 pip install sweepx
@@ -66,6 +67,40 @@ git clone https://github.com/DeepWave-KAUST/sweepx.git && cd sweepx
 pip install -e ".[dev]"
 pytest tests/loss                  # tests/<module>/ for each module
 lint-imports                       # the layering contract
+```
+
+## Citing
+
+If you use sweepx, please cite the SWEEP paper:
+
+```bibtex
+@misc{wang2026sweep,
+  title  = {{SWEEP} ({S}eismic {W}ave {E}quation {E}xploration {P}latform):
+            A Unified Solver Framework for Differentiable Wave Physics},
+  author = {Wang, Shaowen and Alkhalifah, Tariq},
+  year   = {2026},
+  eprint = {2604.14189},
+  archivePrefix = {arXiv},
+  url    = {https://arxiv.org/abs/2604.14189},
+}
+```
+
+To cite the software, use its Zenodo DOI. [10.5281/zenodo.24745929](https://doi.org/10.5281/zenodo.24745929)
+always resolves to the latest version; each release also has its own DOI, listed on the
+Zenodo page (0.4.2: [10.5281/zenodo.24745930](https://doi.org/10.5281/zenodo.24745930)).
+The engine, sweep-solver, has its own:
+[10.5281/zenodo.24745403](https://doi.org/10.5281/zenodo.24745403). GitHub's "Cite this
+repository" button gives the same entries from [`CITATION.cff`](CITATION.cff).
+
+```bibtex
+@software{wang2026sweepx,
+  title     = {sweepx: the {SWEEP} toolkit for seismic modelling and inversion},
+  author    = {Wang, Shaowen and Alkhalifah, Tariq},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24745929},
+  url       = {https://doi.org/10.5281/zenodo.24745929},
+}
 ```
 
 ## License
