@@ -116,8 +116,8 @@ extra:
         linear MHD and a flexural plate with fourth derivatives, each with its
         gradients.
       image: figures/landing/new/symbolic_physics.webp
-      alt: Four wavefields from sweep.symbolic -- a radar pulse around a buried object, a tsunami front over a shelf, an MHD wave and a flexural wave meeting a stiff disk
-      caption: Ey · eta · p · u, each from its own PDE in sweep.symbolic
+      alt: Four wavefields from sweep.symbolic -- a radar pulse in layered soil around a buried object, a tsunami crest reaching a continental shelf, an MHD wave across vertical field lines, and a vibrating plate drawn as a 3-D surface
+      caption: four PDEs, four fields, one sweep.symbolic
       links:
         - label: Maxwell
           url: solver/notebooks/symbolic/94_symbolic_maxwell_tm/
