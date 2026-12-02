@@ -443,7 +443,7 @@ def synthesize_shard(out_path: str, solver, vp_true: torch.Tensor,
             # multi-parameter physics.
             out = solver(wav_t, src, rec,
                          models=(models if models is not None else [vp_true]))[..., 0]
-        arr = out.double().cpu().numpy()                 # (b-a, nt, n_rec)
+        arr = out.cpu().double().numpy()                 # (b-a, nt, n_rec); to the host first: MPS has no float64
         if nt is None:
             nt = arr.shape[1]
             t_axis = np.arange(nt, dtype=np.float64) * comb.dt
