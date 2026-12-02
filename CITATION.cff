@@ -10,6 +10,14 @@ authors:
     given-names: Tariq
     affiliation: King Abdullah University of Science and Technology (KAUST)
 version: 0.4.2
+doi: 10.5281/zenodo.24745929
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24745929
+    description: "Zenodo concept DOI: all versions, resolves to the latest"
+  - type: doi
+    value: 10.5281/zenodo.24745930
+    description: "Zenodo DOI of version 0.4.2"
 date-released: 2026-12-02
 license: MIT
 repository-code: "https://github.com/DeepWave-KAUST/sweepx"
