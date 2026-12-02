@@ -1,0 +1,24 @@
+{
+  "machine": "Apple M3 Max, 36 GB",
+  "macos": "15.7.4",
+  "torch": "2.15.0",
+  "sweep": "0.3.7",
+  "threads": 10,
+  "setup": "Acoustic, 200x300 grid, 600 steps, forward + gradient",
+  "seconds": {
+    "mps eager": 0.47764162500970997,
+    "mps compiled": 0.10255591600434855,
+    "cpu eager": 7.206225583999185,
+    "cpu compiled": 0.6456979170034174
+  },
+  "rel_record": {
+    "mps eager": 1.0086697557198931e-06,
+    "mps compiled": 2.1656076114595635e-06,
+    "cpu compiled": 2.5178783289447892e-06
+  },
+  "rel_gradient": {
+    "mps eager": 1.1714005410112804e-07,
+    "mps compiled": 4.2275166833860567e-07,
+    "cpu compiled": 4.5064194864608e-07
+  }
+}

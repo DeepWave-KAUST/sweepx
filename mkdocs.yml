@@ -108,39 +108,36 @@ extra:
         - label: Guide
           url: solver/user-guide/symbolic/
     - release: v0.3.7
-      topic: 3-D SEM
-      title: Anisotropic spectral elements in 3-D
+      topic: Symbolic PDEs
+      title: Beyond seismic
       text: >-
-        <code>ElasticVTISEM3D</code> and <code>ElasticTTISEM3D</code> take
-        Thomsen's parameters and a tilted symmetry axis, with the C-PML, free
-        surface and gradients of the isotropic solver; <code>impl='c'</code>
-        runs them on CUDA.
-      image: figures/landing/new/sem_aniso3d.webp
-      image_narrow: figures/landing/new/sem_aniso3d_tilted.webp
-      alt: Vertical particle velocity on the x-z plane of an isotropic, a VTI and a tilted medium
-      caption: vz on the x-z plane through the force · isotropic, VTI, tilted 40°
-      caption_narrow: vz on the x-z plane through the force · tilted 40°
+        The same few lines write equations that are not seismic: a radar pulse
+        (Maxwell, TM mode), a tsunami climbing a shelf (linear shallow water),
+        linear MHD and a flexural plate with fourth derivatives, each with its
+        gradients.
+      image: figures/landing/new/symbolic_physics.webp
+      alt: Four wavefields from sweep.symbolic -- a radar pulse around a buried object, a tsunami front over a shelf, an MHD wave and a flexural wave meeting a stiff disk
+      caption: Ey · eta · p · u, each from its own PDE in sweep.symbolic
       links:
-        - label: Notebook
-          url: solver/notebooks/sem/60_sem_tti3d/
-        - label: SEM guide
-          url: solver/user-guide/sem/
+        - label: Maxwell
+          url: solver/notebooks/symbolic/94_symbolic_maxwell_tm/
+        - label: Shallow water
+          url: solver/notebooks/symbolic/95_symbolic_shallow_water/
     - release: v0.3.7
-      topic: Examples
-      title: Spectral elements, one notebook per topic
+      topic: Apple silicon
+      title: Runs on your Mac
       text: >-
-        Eight short notebooks: the mesh and time step, equations and models,
-        sources and receivers, boundaries, gradients and memory, fluid-solid,
-        3-D, and VTI and Biot rocks.
-      image: figures/landing/new/sem_topography.webp
-      image_narrow: figures/landing/new/sem_topography_narrow.webp
-      alt: Vertical particle velocity under a two-hill surface, on a spectral-element mesh that follows the surface
-      caption: vz at 0.3 s under two hills · the mesh follows the surface
+        sweep runs on the Apple GPU (MPS) through the eager backend, with
+        <code>torch.compile</code>: the same record and gradient as the CPU to
+        float32 round-off, 70 times faster than the uncompiled CPU step.
+      image: figures/landing/new/apple_silicon.webp
+      alt: Bar chart of forward-plus-gradient times on an M3 Max -- Apple GPU compiled 0.10 s, Apple GPU eager 0.48 s, CPU compiled 0.65 s, CPU eager 7.21 s
+      caption: Acoustic, 200 x 300, 600 steps · M3 Max · torch 2.15, sweep 0.3.7
       links:
-        - label: SEM examples
-          url: solver/examples/sem/
-        - label: First notebook
-          url: solver/notebooks/sem/50_sem_mesh_and_time_step/
+        - label: Install on a Mac
+          url: solver/getting-started/installation/#macos-apple-silicon
+        - label: Notebook
+          url: solver/notebooks/symbolic/103_symbolic_devices/
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/DeepWave-KAUST
