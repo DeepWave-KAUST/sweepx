@@ -86,63 +86,58 @@ extra:
   # each release. Images are WebP in docs/figures/landing/new/, made by the
   # scripts in tools/landing_hero/.
   spotlight:
-    - release: dev
-      topic: 3-D SEM
-      title: Anisotropic spectral elements in 3-D
+    - release: v0.3.7
+      topic: Symbolic PDEs
+      title: Write the equation, get the solver
       text: >-
-        <code>ElasticVTISEM3D</code> and <code>ElasticTTISEM3D</code> take
-        Thomsen's parameters and a tilted symmetry axis, with the C-PML, free
-        surface and gradients of the isotropic solver; <code>impl='c'</code>
-        runs them on CUDA.
-      image: figures/landing/new/sem_aniso3d.webp
-      image_narrow: figures/landing/new/sem_aniso3d_tilted.webp
-      alt: Vertical particle velocity on the x-z plane of an isotropic, a VTI and a tilted medium
-      caption: vz on the x-z plane through the force · isotropic, VTI, tilted 40°
-      caption_narrow: vz on the x-z plane through the force · tilted 40°
+        <code>sweep.symbolic</code> turns a PDE written in symbols — fields,
+        models, derivatives of any order, damping and coupling terms, first- or
+        second-order systems — into an eager equation for
+        <code>PropTorch</code>: sources, receivers, wavefield storage,
+        <code>torch.compile</code>, and gradients from autograd with no adjoint
+        code. Seventeen notebooks take it from acoustics to radar, shallow
+        water and MHD.
+      image: figures/landing/new/symbolic_pde.webp
+      image_narrow: figures/landing/new/symbolic_pde_narrow.webp
+      alt: Code that writes the acoustic wave equation with sweep.symbolic, builds it, runs PropTorch and calls loss.backward()
+      caption: the PDE in symbols · PropTorch · loss.backward()
       wide: true
       links:
+        - label: Notebooks
+          url: solver/examples/symbolic/
+        - label: Guide
+          url: solver/user-guide/symbolic/
+    - release: v0.3.7
+      topic: Symbolic PDEs
+      title: Beyond seismic
+      text: >-
+        The same few lines write equations that are not seismic: a radar pulse
+        (Maxwell, TM mode), a tsunami climbing a shelf (linear shallow water),
+        linear MHD and a flexural plate with fourth derivatives, each with its
+        gradients.
+      image: figures/landing/new/symbolic_physics.webp
+      alt: Four wavefields from sweep.symbolic -- a radar pulse in layered soil around a buried object, a tsunami crest reaching a continental shelf, an MHD wave across vertical field lines, and a vibrating plate drawn as a 3-D surface
+      caption: four PDEs, four fields, one sweep.symbolic
+      links:
+        - label: Maxwell
+          url: solver/notebooks/symbolic/94_symbolic_maxwell_tm/
+        - label: Shallow water
+          url: solver/notebooks/symbolic/95_symbolic_shallow_water/
+    - release: v0.3.7
+      topic: Apple silicon
+      title: Runs on your Mac
+      text: >-
+        sweep runs on the Apple GPU (MPS) through the eager backend, with
+        <code>torch.compile</code>: the same record and gradient as the CPU to
+        float32 round-off, 70 times faster than the uncompiled CPU step.
+      image: figures/landing/new/apple_silicon.webp
+      alt: Bar chart of forward-plus-gradient times on an M3 Max -- Apple GPU compiled 0.10 s, Apple GPU eager 0.48 s, CPU compiled 0.65 s, CPU eager 7.21 s
+      caption: Acoustic, 200 x 300, 600 steps · M3 Max · torch 2.15, sweep 0.3.7
+      links:
+        - label: Install on a Mac
+          url: solver/getting-started/installation/#macos-apple-silicon
         - label: Notebook
-          url: solver/notebooks/sem/60_sem_tti3d/
-        - label: SEM guide
-          url: solver/user-guide/sem/
-    - release: dev
-      topic: Examples
-      title: Spectral elements, one notebook per topic
-      text: >-
-        Eight short notebooks: the mesh and time step, equations and models,
-        sources and receivers, boundaries, gradients and memory, fluid-solid,
-        3-D, and VTI and Biot rocks.
-      image: figures/landing/new/sem_topography.webp
-      image_narrow: figures/landing/new/sem_topography_narrow.webp
-      alt: Vertical particle velocity under a two-hill surface, on a spectral-element mesh that follows the surface
-      caption: vz at 0.3 s under two hills · the mesh follows the surface
-      links:
-        - label: SEM examples
-          url: solver/examples/sem/
-        - label: First notebook
-          url: solver/notebooks/sem/50_sem_mesh_and_time_step/
-    - release: docs
-      topic: Reference
-      title: The governing equations on every equation page
-      text: >-
-        Each equation's API page now states what it solves: the equations,
-        with every symbol tied to a model or wavefield name, the time
-        stepping, the boundary conditions and the references.
-      math:
-        - |-
-          \begin{aligned}
-          \frac{\partial^2 p}{\partial t^2}
-            &= v_p^2 \left( \frac{\partial^2 p}{\partial x^2}
-                           + \frac{\partial^2 p}{\partial z^2} \right) \\[6pt]
-          p^{n+1} &= 2p^{n} - p^{n-1} \\
-            &\quad + \Delta t^2\, v_p^2 \left( \delta_{xx} + \delta_{zz} \right) p^{n}
-          \end{aligned}
-      caption: Acoustic · p is the wavefield h1 and vp the model vp
-      links:
-        - label: Acoustic
-          url: solver/api/equations/acoustic/
-        - label: All equations
-          url: solver/api/equations/
+          url: solver/notebooks/symbolic/103_symbolic_devices/
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/DeepWave-KAUST

@@ -44,40 +44,40 @@ hide:
 <h2 class="sweep-new__title">Recently shipped.</h2>
 <p class="sweep-new__lede">The latest user-visible additions across the stack. The badge says where each one lives: a released version you get from <code>pip install</code>, or <span class="sweep-new__badge sweep-new__badge--dev">dev</span> for what is merged but not yet on PyPI — these docs are built from the development branch.</p>
 <div class="sweep-new__grid">
-  <a class="sweep-new__card" href="solver/notebooks/sem/41_fd_vs_sem_topography/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Spectral elements</div>
-    <div class="sweep-new__desc"><code>sweep.sem.PropSEM</code> solves on meshes fitted to the free surface, with <code>PropTorch</code>'s constructor and call: acoustic, elastic, fluid-solid and Biot poroelastic in 2-D, acoustic and elastic in 3-D, with C-PML, boundary saving and <code>impl='c'</code> kernels. <code>sweep list equations</code> lists them next to the finite-difference equations.</div>
+  <a class="sweep-new__card" href="solver/dev/host_core/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name"><code>impl='c'</code> on the CPU</div>
+    <div class="sweep-new__desc">The CUDA core's kernels, compiled a second time by g++ with OpenMP: the same drivers, boundary saving and checkpointing, on a CPU device. The Linux wheel ships this host core prebuilt, so <code>impl='auto'</code> takes it with no compiler, 1.2–18× faster than eager at 8–28 threads.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/wavefields/40_wavefield_poroelastic/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Poroelastic waves</div>
-    <div class="sweep-new__desc"><code>Biot</code>: 2-D low-frequency Biot waves, fast P, slow P and S in one wavefield, with gradients. The viscous drag is integrated exactly, so any permeability runs at the fast-P time step, and <code>biot_from_rock</code> builds the coefficients from rock properties.</div>
+  <a class="sweep-new__card" href="solver/getting-started/installation/#macos-apple-silicon">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Runs on Apple silicon</div>
+    <div class="sweep-new__desc">On a Mac, sweep runs on the Apple GPU (MPS) or the CPU through the eager backend. MPS has no float64, and 0.3.6 cast to it while building an equation; that setup work now runs on the CPU. On an M3 Max, 42 of the 62 example notebooks run to the end.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/wavefields/15_wavefield_topography/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Elastic topography, rebuilt</div>
-    <div class="sweep-new__desc"><code>ElasticCurvilinear</code> now follows Bartana, Xu &amp; Rickett: collocated fields and a self-adjoint operator that stays stable on every hill tried, where the old scheme blew up. Sources, receivers, snapshots and models all live on the physical grid. It replaces the APM free surface, now removed.</div>
+  <a class="sweep-new__card" href="solver/notebooks/sensitivity/46_hessian_vector_product/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Hessian-vector products</div>
+    <div class="sweep-new__desc"><code>sweep.autodiff</code> gives Jacobian-, Gauss-Newton- and Hessian-vector products of any propagator and loss in one call: the exact forward-mode route where there is one, a difference of two gradients elsewhere, <code>impl='c'</code> included. <code>hessian_vector_products</code> runs K directions in one pass.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/anisotropic/34_lsrtm_qp_vti_tti/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Anisotropic qP on the CUDA core</div>
-    <div class="sweep-new__desc">The pure-qP <code>AcousticVTI</code> and <code>AcousticTTI</code> of Liang et al. (2023) run on <code>impl='c'</code> with full-storage and boundary-saving gradients, and gain Born / LSRTM forms, <code>AcousticVTIBorn</code> and <code>AcousticTTIBorn</code>, on both backends.</div>
+  <a class="sweep-new__card" href="solver/user-guide/parallel/#the-eager-propagator">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Domain decomposition by autograd</div>
+    <div class="sweep-new__desc"><code>ModelParallel</code> splits an <code>impl='eager'</code> propagator into one tile per GPU — x strips in 2-D, x/y tiles in 3-D — and swaps halos through a differentiable NCCL exchange, so <code>loss.backward()</code> gives the full model and wavelet gradients. Any equation whose step is local in x runs with no DD code of its own.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/imaging/45_lsrtm_elastic/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.6</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Elastic Born</div>
-    <div class="sweep-new__desc"><code>ElasticBorn</code> models Born data for the 2-D first-order elastic equation (Li et al., 2019): the scattered field is the exact derivative of the <code>Elastic</code> step, on eager and <code>impl='c'</code>, with gradients for the vp, vs and rho perturbations and, on eager, the elastic RWI background gradient. The LSRTM equations are now named Born: <code>AcousticBorn</code>, <code>AcousticBorn3D</code>, <code>AcousticVTIBorn</code>, <code>AcousticTTIBorn</code>.</div>
+  <a class="sweep-new__card" href="solver/notebooks/wavefields/86_wavefield_off_grid_locations/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Sources and receivers between grid points</div>
+    <div class="sweep-new__desc"><code>location_interp='linear'</code> or <code>'hicks'</code> takes fractional grid indices and spreads each point over its neighbours (Hicks, 2002), on eager and <code>impl='c'</code>, in every memory mode. Off-grid receivers matched the analytic solution to 1 % at 15 Hz, against 14 % rounded to the grid.</div>
   </a>
 
-  <a class="sweep-new__card" href="tasks/datasets/viking/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">sweepx 0.4.1</span><span class="sweep-new__date">2026-10</span></div>
-    <div class="sweep-new__name">Viking, wavelet-free</div>
-    <div class="sweep-new__desc">The Viking Graben walkthrough now inverts all 1001 shots at once with frequency-selection FWI: download, index, plan, six coefficient shards and one <code>sweep-tasks run</code>. No source wavelet, and under an hour on one V100.</div>
+  <a class="sweep-new__card" href="solver/examples/from-scratch/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">FWI from scratch</div>
+    <div class="sweep-new__desc">Eight notebooks build an acoustic finite-difference modeller and FWI in plain PyTorch, one step at a time: stencils, time stepping and stability, absorbing boundaries, autograd gradients, a hand-written adjoint, Marmousi, and at the end the same problem in a few lines of <code>sweep</code>.</div>
   </a>
 
 </div>

@@ -301,6 +301,11 @@ def _describe_concrete(name: str, cls: type, ctx: _Context) -> dict:
 def _step_reads_surface(cls: type) -> bool:
     """Whether a method the class resolves to reads the attached surface."""
     for attr in dir(cls):
+        # Dunders are not steps, and on Python 3.14 a class's
+        # ``__annotate_func__`` (PEP 649) makes ``inspect.getsource`` return
+        # the whole class body of a base, which names the surface rows.
+        if attr.startswith("__") and attr.endswith("__"):
+            continue
         obj = inspect.getattr_static(cls, attr)
         if isinstance(obj, (staticmethod, classmethod)):
             obj = obj.__func__

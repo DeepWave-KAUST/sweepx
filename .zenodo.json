@@ -1,0 +1,53 @@
+{
+  "title": "sweepx: the SWEEP toolkit for seismic modelling and inversion",
+  "upload_type": "software",
+  "description": "<p>sweepx is the toolkit of the SWEEP ecosystem, built on the sweep-solver wave-equation engine: seismic I/O (SEG-Y indexing, acquisition geometry, data and model plans), FWI misfit functions from L2 to optimal transport, neural reparameterizations and priors, FWI optimizers and preconditioners, a YAML task runner for FWI, LSRTM, RTM and forward runs, and a natural-language agent driven by a local LLM. Install with <code>pip install sweepx</code>.</p><p>Documentation: <a href=\"https://sweepx.deepwave.group/\">https://sweepx.deepwave.group/</a></p>",
+  "creators": [
+    {
+      "name": "Wang, Shaowen",
+      "affiliation": "King Abdullah University of Science and Technology (KAUST)"
+    },
+    {
+      "name": "Alkhalifah, Tariq",
+      "affiliation": "King Abdullah University of Science and Technology (KAUST)"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "full-waveform inversion",
+    "seismic imaging",
+    "least-squares reverse-time migration",
+    "SEG-Y",
+    "geophysics",
+    "differentiable physics",
+    "PyTorch",
+    "LLM agent"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "arXiv:2604.14189",
+      "relation": "isSupplementTo",
+      "resource_type": "publication-preprint",
+      "scheme": "arxiv"
+    },
+    {
+      "identifier": "https://github.com/DeepWave-KAUST/sweep",
+      "relation": "requires",
+      "resource_type": "software",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://sweepx.deepwave.group/",
+      "relation": "isDocumentedBy",
+      "resource_type": "publication-softwaredocumentation",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://pypi.org/project/sweepx/",
+      "relation": "isIdenticalTo",
+      "resource_type": "software",
+      "scheme": "url"
+    }
+  ]
+}
