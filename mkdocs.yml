@@ -86,7 +86,28 @@ extra:
   # each release. Images are WebP in docs/figures/landing/new/, made by the
   # scripts in tools/landing_hero/.
   spotlight:
-    - release: dev
+    - release: v0.3.7
+      topic: Symbolic PDEs
+      title: Write the equation, get the solver
+      text: >-
+        <code>sweep.symbolic</code> turns a PDE written in symbols — fields,
+        models, derivatives of any order, damping and coupling terms, first- or
+        second-order systems — into an eager equation for
+        <code>PropTorch</code>: sources, receivers, wavefield storage,
+        <code>torch.compile</code>, and gradients from autograd with no adjoint
+        code. Seventeen notebooks take it from acoustics to radar, shallow
+        water and MHD.
+      image: figures/landing/new/symbolic_pde.webp
+      image_narrow: figures/landing/new/symbolic_pde_narrow.webp
+      alt: Code that writes the acoustic wave equation with sweep.symbolic, builds it, runs PropTorch and calls loss.backward()
+      caption: the PDE in symbols · PropTorch · loss.backward()
+      wide: true
+      links:
+        - label: Notebooks
+          url: solver/examples/symbolic/
+        - label: Guide
+          url: solver/user-guide/symbolic/
+    - release: v0.3.7
       topic: 3-D SEM
       title: Anisotropic spectral elements in 3-D
       text: >-
@@ -99,13 +120,12 @@ extra:
       alt: Vertical particle velocity on the x-z plane of an isotropic, a VTI and a tilted medium
       caption: vz on the x-z plane through the force · isotropic, VTI, tilted 40°
       caption_narrow: vz on the x-z plane through the force · tilted 40°
-      wide: true
       links:
         - label: Notebook
           url: solver/notebooks/sem/60_sem_tti3d/
         - label: SEM guide
           url: solver/user-guide/sem/
-    - release: dev
+    - release: v0.3.7
       topic: Examples
       title: Spectral elements, one notebook per topic
       text: >-
@@ -121,28 +141,6 @@ extra:
           url: solver/examples/sem/
         - label: First notebook
           url: solver/notebooks/sem/50_sem_mesh_and_time_step/
-    - release: docs
-      topic: Reference
-      title: The governing equations on every equation page
-      text: >-
-        Each equation's API page now states what it solves: the equations,
-        with every symbol tied to a model or wavefield name, the time
-        stepping, the boundary conditions and the references.
-      math:
-        - |-
-          \begin{aligned}
-          \frac{\partial^2 p}{\partial t^2}
-            &= v_p^2 \left( \frac{\partial^2 p}{\partial x^2}
-                           + \frac{\partial^2 p}{\partial z^2} \right) \\[6pt]
-          p^{n+1} &= 2p^{n} - p^{n-1} \\
-            &\quad + \Delta t^2\, v_p^2 \left( \delta_{xx} + \delta_{zz} \right) p^{n}
-          \end{aligned}
-      caption: Acoustic · p is the wavefield h1 and vp the model vp
-      links:
-        - label: Acoustic
-          url: solver/api/equations/acoustic/
-        - label: All equations
-          url: solver/api/equations/
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/DeepWave-KAUST
