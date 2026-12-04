@@ -1,6 +1,7 @@
 """LSRTM task runner (mixin). Verbatim from runner.py."""
 from pathlib import Path
 import numpy as np
+from sweepx.io.cuda_prefetch import stage_chunks
 from sweepx.tasks.schemas import LSRTMSpec, PhysicsSpec
 from sweepx.tasks._helpers.bounds import _apply_bounds
 from sweepx.tasks._helpers.water import (
@@ -346,13 +347,14 @@ class LSRTMRunnerMixin:
             def _closure():
                 optimizer.zero_grad()
                 acc_loss = 0.0
-                for chunk in chunks:
-                    syn = lsrtm_solver(wavelet, sources[chunk], receivers[chunk],
-                                       models=[vp, ref])
-                    obs_chunk = obs[chunk].to(dev)
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev))
-                    (loss_t / global_norm).backward()
-                    acc_loss += float(loss_t.detach().cpu())
+                with stage_chunks(obs, chunks, dev) as staged_obs:
+                    for chunk in chunks:
+                        syn = lsrtm_solver(wavelet, sources[chunk], receivers[chunk],
+                                           models=[vp, ref])
+                        obs_chunk = next(staged_obs)
+                        loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev))
+                        (loss_t / global_norm).backward()
+                        acc_loss += float(loss_t.detach().cpu())
                 zero_water_grad_(inv_in_order, water_mask)
                 return torch.tensor(acc_loss / global_norm if global_norm else 0.0)
             closure = _closure
@@ -374,13 +376,14 @@ class LSRTMRunnerMixin:
 
         optimizer.zero_grad()
         acc_loss_local = 0.0
-        for chunk in chunks:
-            syn = lsrtm_solver(wavelet, sources[chunk], receivers[chunk],
-                               models=[vp, ref])
-            obs_chunk = obs[chunk].to(dev)
-            loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev))
-            (loss_t / global_norm).backward()
-            acc_loss_local += float(loss_t.detach().cpu())
+        with stage_chunks(obs, chunks, dev) as staged_obs:
+            for chunk in chunks:
+                syn = lsrtm_solver(wavelet, sources[chunk], receivers[chunk],
+                                   models=[vp, ref])
+                obs_chunk = next(staged_obs)
+                loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev))
+                (loss_t / global_norm).backward()
+                acc_loss_local += float(loss_t.detach().cpu())
         zero_water_grad_(inv_in_order, water_mask)
         _dist.all_reduce_grad_sum(inv_in_order, dist_info)
         optimizer.step()
