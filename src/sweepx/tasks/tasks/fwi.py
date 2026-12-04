@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import numpy as np
+from sweepx.io.cuda_prefetch import stage_chunks
 from sweepx.tasks.schemas import FWISpec
 from sweepx.tasks._helpers.bounds import (
     _apply_bounds,
@@ -1766,17 +1767,18 @@ class FWIRunnerMixin:
             def _closure():
                 optimizer.zero_grad()
                 acc_loss = 0.0
-                for chunk in chunks:
-                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
-                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                    if syn_bandpass is not None and stage_dt is not None:
-                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                  stage_dt, order=syn_bandpass.order)
-                    obs_chunk = obs[chunk].to(dev)
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                   window_mode=_MASK_WINDOW(spec))
-                    (loss_t / global_norm).backward()
-                    acc_loss += float(loss_t.detach().cpu())
+                with stage_chunks(obs, chunks, dev) as staged_obs:
+                    for chunk in chunks:
+                        models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
+                        syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
+                        if syn_bandpass is not None and stage_dt is not None:
+                            syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
+                                                      stage_dt, order=syn_bandpass.order)
+                        obs_chunk = next(staged_obs)
+                        loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
+                                       window_mode=_MASK_WINDOW(spec))
+                        (loss_t / global_norm).backward()
+                        acc_loss += float(loss_t.detach().cpu())
                 if reparam_net is None:
                     zero_water_grad_(inv_in_order, water_mask)
                 return torch.tensor(acc_loss / global_norm if global_norm else 0.0)
@@ -1845,6 +1847,8 @@ class FWIRunnerMixin:
             # backward / item / snapshot-D2H / reduce+clamp / opt.step).
             # Each phase boundary is followed by ``torch.cuda.synchronize()``
             # so the numbers reflect real GPU time, not kernel launch latency.
+            # With obs on the CPU, ``obs_h2d`` is only the wait for a chunk that
+            # ``stage_chunks`` copied during the forward; compare TOTAL instead.
             import time as _t
             _TPROF = os.environ.get("SWEEP_TASKS_TPROF") == "1"
             def _sync():
@@ -1855,45 +1859,46 @@ class FWIRunnerMixin:
             acc_loss_local = 0.0
             sill_sum = None
             rill_sum = None
-            for chunk_idx_in_iter, chunk in enumerate(chunks):
-                models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
-                if _TPROF: _sync(); _t_pre = _t.perf_counter()
-                syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                if _TPROF: _sync(); _t_fwd = _t.perf_counter()
-                if syn_bandpass is not None and stage_dt is not None:
-                    syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                              stage_dt, order=syn_bandpass.order)
-                if _TPROF: _sync(); _t_bp = _t.perf_counter()
-                obs_chunk = obs[chunk].to(dev)
-                if _TPROF: _sync(); _t_obs = _t.perf_counter()
-                loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                   window_mode=_MASK_WINDOW(spec))
-                if _TPROF: _sync(); _t_loss = _t.perf_counter()
-                (loss_t / global_norm).backward()
-                if _TPROF: _sync(); _t_bwd = _t.perf_counter()
-                acc_loss_local += float(loss_t.detach().cpu())
-                if _TPROF: _sync(); _t_item = _t.perf_counter()
-                if illum_on:
-                    sill_sum, rill_sum = _accumulate_illumination(
-                        chunk_solver, sill_sum, rill_sum,
-                    )
-                # Snapshot last chunk for QC reuse (avoid running a fresh
-                # forward inside ``_run_epoch_qc_safe._extract``). Only the
-                # final chunk's syn/obs survive across iters; QC at every
-                # show_every iter will see the most recent train batch.
-                if (take_qc_snapshot
-                        and dist_info.is_root
-                        and chunk_idx_in_iter == len(chunks) - 1):
-                    self._last_qc_snapshot = {
-                        "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                        "syn": syn.detach().to("cpu"),
-                        "obs": obs_chunk.detach().to("cpu"),
-                    }
-                    self._maybe_dump_loss_inputs(
-                        obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                        state=state_for_dump,
-                    )
-                if _TPROF: _sync(); _t_snap = _t.perf_counter()
+            with stage_chunks(obs, chunks, dev) as staged_obs:
+                for chunk_idx_in_iter, chunk in enumerate(chunks):
+                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
+                    if _TPROF: _sync(); _t_pre = _t.perf_counter()
+                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
+                    if _TPROF: _sync(); _t_fwd = _t.perf_counter()
+                    if syn_bandpass is not None and stage_dt is not None:
+                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
+                                                  stage_dt, order=syn_bandpass.order)
+                    if _TPROF: _sync(); _t_bp = _t.perf_counter()
+                    obs_chunk = next(staged_obs)
+                    if _TPROF: _sync(); _t_obs = _t.perf_counter()
+                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
+                                       window_mode=_MASK_WINDOW(spec))
+                    if _TPROF: _sync(); _t_loss = _t.perf_counter()
+                    (loss_t / global_norm).backward()
+                    if _TPROF: _sync(); _t_bwd = _t.perf_counter()
+                    acc_loss_local += float(loss_t.detach().cpu())
+                    if _TPROF: _sync(); _t_item = _t.perf_counter()
+                    if illum_on:
+                        sill_sum, rill_sum = _accumulate_illumination(
+                            chunk_solver, sill_sum, rill_sum,
+                        )
+                    # Snapshot last chunk for QC reuse (avoid running a fresh
+                    # forward inside ``_run_epoch_qc_safe._extract``). Only the
+                    # final chunk's syn/obs survive across iters; QC at every
+                    # show_every iter will see the most recent train batch.
+                    if (take_qc_snapshot
+                            and dist_info.is_root
+                            and chunk_idx_in_iter == len(chunks) - 1):
+                        self._last_qc_snapshot = {
+                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
+                            "syn": syn.detach().to("cpu"),
+                            "obs": obs_chunk.detach().to("cpu"),
+                        }
+                        self._maybe_dump_loss_inputs(
+                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
+                            state=state_for_dump,
+                        )
+                    if _TPROF: _sync(); _t_snap = _t.perf_counter()
             if reparam_net is None:
                 zero_water_grad_(inv_in_order, water_mask)
                 _dist.all_reduce_grad_sum(inv_in_order, dist_info)
@@ -2065,36 +2070,37 @@ class FWIRunnerMixin:
 
             sill_sum = None
             rill_sum = None
-            for chunk_idx_in_iter, chunk in enumerate(chunks):
-                models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(chunk, base_leaf)
-                if _TPROF: _sync(); _t_a = _tm.perf_counter()
-                syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                if _TPROF: _sync(); _pf["fwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                if syn_bandpass is not None and stage_dt is not None:
-                    syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                              stage_dt, order=syn_bandpass.order)
-                obs_chunk = obs[chunk].to(dev)
-                loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                   window_mode=_MASK_WINDOW(spec))
-                if _TPROF: _sync(); _pf["loss"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                (loss_t / global_norm).backward()
-                if _TPROF: _sync(); _pf["bwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                acc_loss_local += float(loss_t.detach().cpu())
-                if illum_on:
-                    sill_sum, rill_sum = _accumulate_illumination(
-                        chunk_solver, sill_sum, rill_sum,
-                    )
-                # Snapshot last chunk for QC reuse (see single-step branch).
-                if dist_info.is_root and chunk_idx_in_iter == len(chunks) - 1:
-                    self._last_qc_snapshot = {
-                        "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                        "syn": syn.detach().to("cpu"),
-                        "obs": obs_chunk.detach().to("cpu"),
-                    }
-                    self._maybe_dump_loss_inputs(
-                        obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                        state=state_for_dump,
-                    )
+            with stage_chunks(obs, chunks, dev) as staged_obs:
+                for chunk_idx_in_iter, chunk in enumerate(chunks):
+                    models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(chunk, base_leaf)
+                    if _TPROF: _sync(); _t_a = _tm.perf_counter()
+                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
+                    if _TPROF: _sync(); _pf["fwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
+                    if syn_bandpass is not None and stage_dt is not None:
+                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
+                                                  stage_dt, order=syn_bandpass.order)
+                    obs_chunk = next(staged_obs)
+                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
+                                       window_mode=_MASK_WINDOW(spec))
+                    if _TPROF: _sync(); _pf["loss"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
+                    (loss_t / global_norm).backward()
+                    if _TPROF: _sync(); _pf["bwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
+                    acc_loss_local += float(loss_t.detach().cpu())
+                    if illum_on:
+                        sill_sum, rill_sum = _accumulate_illumination(
+                            chunk_solver, sill_sum, rill_sum,
+                        )
+                    # Snapshot last chunk for QC reuse (see single-step branch).
+                    if dist_info.is_root and chunk_idx_in_iter == len(chunks) - 1:
+                        self._last_qc_snapshot = {
+                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
+                            "syn": syn.detach().to("cpu"),
+                            "obs": obs_chunk.detach().to("cpu"),
+                        }
+                        self._maybe_dump_loss_inputs(
+                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
+                            state=state_for_dump,
+                        )
 
             # leaf.grad now holds the full-grid FWI gradient ∂L/∂v.
             # Push it through the network in a second pass.
