@@ -1286,13 +1286,7 @@ def _cmd_build_plan(args) -> int:
 
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="sweep-tasks",
-        description="YAML / Pydantic task layer for sweep — run FWI / LSRTM / forward / wavefield jobs.",
-    )
-    subparsers = parser.add_subparsers(dest="command")
-
+def _add_run_parser(subparsers):
     # `sweep-tasks run <task.yaml> [--override key=value ...]`
     run_parser = subparsers.add_parser("run", help="Run a task YAML through TaskRunner")
     run_parser.add_argument("task_file", help="Path to a task YAML spec")
@@ -1352,7 +1346,10 @@ def main(argv: list[str] | None = None) -> int:
         "--no-resume", dest="resume", action="store_false",
         help="Force a fresh start (overrides resume:true in the YAML).",
     )
+    return run_parser
 
+
+def _add_init_parser(subparsers):
     # `sweep-tasks init [TEMPLATE] [-o FILE]` — emit a starter --config YAML.
     init_parser = subparsers.add_parser(
         "init",
@@ -1377,7 +1374,10 @@ def main(argv: list[str] | None = None) -> int:
         "--list", action="store_true",
         help="List bundled templates and exit.",
     )
+    return init_parser
 
+
+def _add_new_parser(subparsers):
     # `sweep-tasks new <task_type> [...]`
     new_parser = subparsers.add_parser("new", help="Emit a YAML template for a task type")
     new_parser.add_argument(
@@ -1395,7 +1395,10 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument("--compile", action="store_true",
                             help="Enable torch.compile (only valid with --backend eager)")
     new_parser.add_argument("-o", "--output", default=None, help="Write to this file instead of stdout")
+    return new_parser
 
+
+def _add_build_index_parser(subparsers):
     # `sweep-tasks build-index` — scan raw SEG-Y → SEGYIndex npz (no grouping).
     bi = subparsers.add_parser(
         "build-index",
@@ -1448,7 +1451,10 @@ def main(argv: list[str] | None = None) -> int:
     bi.add_argument("--config", default=None, metavar="FILE",
                     help="YAML file with a `build_index:` section to source "
                          "default values from. CLI flags override YAML.")
+    return bi
 
+
+def _add_extract_coeff_parser(subparsers):
     # `sweep-tasks extract-coeff` — forward run dir → freqsel DTFT shard.
     ec = subparsers.add_parser(
         "extract-coeff",
@@ -1530,8 +1536,10 @@ def main(argv: list[str] | None = None) -> int:
                     metavar="S",
                     help="Raised-cosine ramp length. 0 makes the mute a step, "
                          "which rings across every comb bin.")
+    return ec
 
-    # `sweep-tasks build-plan` — SEGYIndex npz + filters → SeismicPlan npz.
+
+def _add_extract_coeff_segy_parser(subparsers):
     es = subparsers.add_parser(
         "extract-coeff-segy",
         help="Sweep raw SEG-Y once and write a frequency-comb coefficient "
@@ -1610,7 +1618,11 @@ def main(argv: list[str] | None = None) -> int:
     es.add_argument("--nproc", type=int, default=8)
     es.add_argument("--chunk", type=int, default=4096, metavar="N",
                     help="Traces decoded and transformed at a time.")
+    return es
 
+
+def _add_build_plan_parser(subparsers):
+    # `sweep-tasks build-plan` — SEGYIndex npz + filters → SeismicPlan npz.
     bp = subparsers.add_parser(
         "build-plan",
         help="Derive a SeismicPlan (seismic_plan_v1, CSG or CRG grouping) from "
@@ -1649,7 +1661,10 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("--config", default=None, metavar="FILE",
                     help="YAML file with a `build_plan:` section to source "
                          "default values from. CLI flags override YAML.")
+    return bp
 
+
+def _add_filter_image_parser(subparsers):
     # `sweep-tasks filter-image <input.npy> ...` — depth-tapered z-low-cut
     # on an RTM / gradient image. Standalone wrapper around the same algorithm
     # the runner uses when ``RTMImagingSpec.post_filter`` is configured.
@@ -1721,7 +1736,10 @@ def main(argv: list[str] | None = None) -> int:
     fi.add_argument("--config", default=None, metavar="FILE",
                     help="YAML file with a `filter_image:` section to source "
                          "default values from. CLI flags override YAML.")
+    return fi
 
+
+def _add_analyze_wavelet_parser(subparsers):
     # `sweep-tasks analyze-wavelet` — rank-1 robust direct-wave average.
     aw = subparsers.add_parser(
         "analyze-wavelet",
@@ -1769,7 +1787,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="YAML file with an `analyze_wavelet:` section to "
                          "source default values from (and optional `common:` "
                          "fallback). CLI flags override YAML.")
+    return aw
 
+
+def _add_estimate_wavelet_parser(subparsers):
     # `sweep-tasks estimate-wavelet` — SIREN LBFGS prefit + wave-equation refinement.
     ew = subparsers.add_parser(
         "estimate-wavelet",
@@ -1855,7 +1876,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="YAML file with an `estimate_wavelet:` section to "
                          "source default values from (and optional `common:` "
                          "fallback). CLI flags override YAML.")
+    return ew
 
+
+def _add_convert_farfield_parser(subparsers):
     # `sweep-tasks convert-farfield` — ASCII FarField → npz adapter.
     cf = subparsers.add_parser(
         "convert-farfield",
@@ -1875,7 +1899,10 @@ def main(argv: list[str] | None = None) -> int:
     cf.add_argument("--config", default=None, metavar="FILE",
                     help="YAML file with a `convert_farfield:` section to "
                          "source default values from. CLI flags override YAML.")
+    return cf
 
+
+def _add_plot_wavelet_steps_parser(subparsers):
     # `sweep-tasks plot-wavelet-steps` — 4-step pipeline QC plot.
     pw = subparsers.add_parser(
         "plot-wavelet-steps",
@@ -1892,7 +1919,10 @@ def main(argv: list[str] | None = None) -> int:
     pw.add_argument("--config", default=None, metavar="FILE",
                     help="YAML file with a `plot_wavelet_steps:` section to "
                          "source default values from. CLI flags override YAML.")
+    return pw
 
+
+def _add_migrate_water_parser(subparsers):
     # `sweep-tasks migrate-water OLD.yaml [-o NEW.yaml]`
     mw = subparsers.add_parser(
         "migrate-water",
@@ -1909,7 +1939,10 @@ def main(argv: list[str] | None = None) -> int:
     mw.add_argument("-o", "--output", default=None, metavar="NEW.yaml",
                     help="write the migrated YAML here (and any mask file "
                          "next to it); may equal task_file")
+    return mw
 
+
+def _add_tasks_parser(subparsers):
     # `sweep-tasks tasks {list,status,logs}`
     tasks_parser = subparsers.add_parser("tasks", help="Inspect previously run tasks")
     tasks_sub = tasks_parser.add_subparsers(dest="tasks_command")
@@ -1925,6 +1958,30 @@ def main(argv: list[str] | None = None) -> int:
     tasks_logs_parser = tasks_sub.add_parser("logs", help="Show captured logs (Phase 1: status.json only)")
     tasks_logs_parser.add_argument("task_id")
     tasks_logs_parser.add_argument("--output-dir", default="./sweep_runs")
+    return tasks_parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="sweep-tasks",
+        description="YAML / Pydantic task layer for sweep — run FWI / LSRTM / forward / wavefield jobs.",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    _add_run_parser(subparsers)
+    _add_init_parser(subparsers)
+    _add_new_parser(subparsers)
+    bi = _add_build_index_parser(subparsers)
+    _add_extract_coeff_parser(subparsers)
+    _add_extract_coeff_segy_parser(subparsers)
+    bp = _add_build_plan_parser(subparsers)
+    fi = _add_filter_image_parser(subparsers)
+    aw = _add_analyze_wavelet_parser(subparsers)
+    ew = _add_estimate_wavelet_parser(subparsers)
+    cf = _add_convert_farfield_parser(subparsers)
+    pw = _add_plot_wavelet_steps_parser(subparsers)
+    _add_migrate_water_parser(subparsers)
+    tasks_parser = _add_tasks_parser(subparsers)
 
     args = parser.parse_args(argv)
 
