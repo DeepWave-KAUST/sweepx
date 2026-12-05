@@ -23,10 +23,6 @@ from sweepx.tasks._helpers.data_loading import (
     _load_segy_index_payload,
     _load_segy_single_file_payload,
 )
-from sweepx.tasks._helpers.dd import (
-    _compute_local_window,
-    _rebase_geometry_to_window,
-)
 from sweepx.tasks._helpers.geometry import (
     _build_geometry_2d,
     _segy_geometry_to_grid_indices,
@@ -89,8 +85,10 @@ from sweepx.tasks._helpers.reparam import (
 )
 from sweepx.tasks._helpers.solver_build import (
     _build_solver,
-    _cfl_check,
+    _cfl_precheck,
+    _local_window_solver,
     _resolve_modeling_inputs,
+    _solver_time_axis,
 )
 from sweepx.tasks._helpers.stage_grid import _stage_grid_shape
 from sweepx.tasks._helpers.stages import (
@@ -237,11 +235,6 @@ def _check_grad_smooth(spec, shape, names) -> None:
                     "or drop them.")
 
 
-# Local-window solvers kept per window shape (least recently used out first):
-# each c-backend solver pins GPU memory for its wavefield + PML buffers.
-_LOCAL_SOLVER_CACHE_CAP = 4
-
-
 @dataclass
 class _StepInputs:
     """What one optimizer step of the conventional FWI path works on: the
@@ -280,6 +273,42 @@ class _StepInputs:
     data_mask: Any
     global_batchsize: int
     global_norm: float
+
+
+@dataclass
+class _FWIRun:
+    """What the stage loop of the conventional FWI path works on: the fixed
+    setup of the run, and where the loop is."""
+
+    spec: Any
+    task_dir: Path
+    dev: Any
+    dist_info: Any
+    equation_cls: Any
+    required_names: list
+    state: dict
+    stages: list
+    total_epochs: int
+    progress: Any
+    stopper: Any
+    water: Any
+    losses: list
+    stage_epoch_boundaries: list
+    snapshots_dir: Path
+    qc_dir: Path
+    qc_enabled: bool
+    c2f: Any
+    c2f_on: bool
+    tv_prior: Any
+    smooth_weight: float
+    diffusion: tuple       # (prior, weight, weight_mode, kind, every, start_band, sds_t)
+    gsmooth: dict          # model name -> (smoother, every)
+    # where the loop is
+    epoch_global: int
+    scheduler: Any = None
+    resume_lrs: list | None = None
+    interrupted: bool = False
+    interrupted_at_epoch: int | None = None
 
 
 def _step_shot_chunks(spec, nshots, stage_batchsize, dist_info):
@@ -352,57 +381,6 @@ def _enable_backward_illumination(spec, solver) -> None:
             pass
 
 
-def _local_window_solver(c: _StepInputs, chunk_src, chunk_rec):
-    """The local model window of one shot chunk.
-
-    Returns ``(window, model_slice, local_solver, local_src, local_rec)``: the
-    window bounds -- ``(z0, z1, x0, x1)`` or ``(z0, z1, y0, y1, x0, x1)`` --
-    the slice that cuts it out of a full-grid model, a solver of the window's
-    shape (cached per shape) and the chunk's geometry in window indices.
-    """
-    import torch
-
-    ctx = c.local_window_ctx
-    win_spec = ctx["spec"]
-    full_shape = ctx["shape"]
-    dh = ctx["dh"]
-    window = _compute_local_window(
-        chunk_src, chunk_rec, full_shape, dh, win_spec,
-    )
-    if len(window) == 4:
-        z0, z1, x0, x1 = window
-        local_shape = (z1 - z0, x1 - x0)
-        rebase_kwargs = {"z0": z0, "x0": x0}
-        model_slice = (slice(z0, z1), slice(x0, x1))
-    else:
-        z0, z1, y0, y1, x0, x1 = window
-        local_shape = (z1 - z0, y1 - y0, x1 - x0)
-        rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-        model_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-    cache = ctx["solver_cache"]
-    cache_key = local_shape
-    if cache_key not in cache:
-        # Bound the cache so randomly varying windows don't accumulate
-        # solvers indefinitely. Evict the least-recently-used entry when
-        # over the cap.
-        if len(cache) >= _LOCAL_SOLVER_CACHE_CAP:
-            # dict insertion-ordered: drop the oldest entry.
-            oldest = next(iter(cache))
-            del cache[oldest]
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        cache[cache_key] = _build_solver(
-            c.spec.physics, c.spec.backend, local_shape,
-            dh, ctx["dt"], ctx["nt"], c.dev,
-        )
-    else:
-        # Move-to-end so this entry is "most recently used".
-        cache[cache_key] = cache.pop(cache_key)
-    local_solver = cache[cache_key]
-    local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
-    return window, model_slice, local_solver, local_src, local_rec
-
-
 def _models_with_vp(inv_by_name: dict, vp) -> list:
     """The solver's model list with ``vp`` in place of the stored vp."""
     return [
@@ -429,7 +407,8 @@ def _chunk_inputs(c: _StepInputs, chunk_idx):
         return (_models_with_vp(c.inv_by_name, c.reparam_net()),
                 c.solver, chunk_src, chunk_rec)
     window, vp_slice, local_solver, local_src, local_rec = _local_window_solver(
-        c, chunk_src, chunk_rec)
+        c.local_window_ctx, chunk_src, chunk_rec, c.spec.physics,
+        c.spec.backend, c.dev)
     # Build the model list. Only vp is currently supported as
     # the windowed model; non-vp models pass through unmodified.
     if c.reparam_net is not None:
@@ -461,7 +440,8 @@ def _two_pass_chunk_inputs(c: _StepInputs, chunk_idx, leaf):
         _enable_backward_illumination(c.spec, c.solver)
         return models, c.solver, chunk_src, chunk_rec
     _, leaf_slice, local_solver, local_src, local_rec = _local_window_solver(
-        c, chunk_src, chunk_rec)
+        c.local_window_ctx, chunk_src, chunk_rec, c.spec.physics,
+        c.spec.backend, c.dev)
     # View into leaf — gradient scatters back to leaf.grad on backward.
     models = [leaf[leaf_slice].contiguous()]
     _enable_backward_illumination(c.spec, local_solver)
@@ -519,40 +499,6 @@ def _report_two_pass(prof) -> None:
     print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
           f"loss={_loss*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
           f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
-
-
-def _solver_time_axis(spec, dist_info):
-    """``(dt, nt)`` the solver runs at: ``time.dt`` / ``time.nt``, or
-    ``data_plan.dt_target_s`` over the same total time when the obs is
-    resampled to it."""
-    effective_dt = float(spec.time.dt)
-    effective_nt = int(spec.time.nt)
-    if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
-        target_dt = float(spec.data_plan.dt_target_s)
-        if abs(target_dt - effective_dt) > 1e-12:
-            new_nt = int(round(effective_dt * effective_nt / target_dt))
-            if dist_info.is_root:
-                print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
-                      f"solver: dt {effective_dt} -> {target_dt}, nt "
-                      f"{effective_nt} -> {new_nt}")
-            effective_dt = target_dt
-            effective_nt = new_nt
-    return effective_dt, effective_nt
-
-
-def _cfl_precheck(spec, init_models, effective_dt, dist_info) -> None:
-    """CFL check on the first starting model's vmax."""
-    # CFL pre-check from the init_model vmax (cheap mmap peek).
-    try:
-        ref = init_models[0]
-        if ref.constant is not None:
-            vmax_estimate = float(ref.constant)
-        else:
-            vmax_estimate = float(_model_array(ref, mmap=True).max())
-        if vmax_estimate > 0 and dist_info.is_root:
-            _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
-    except FileNotFoundError:
-        pass
 
 
 def _materialized_plan_dataset(spec, init_models, effective_dt, effective_nt,
@@ -1175,7 +1121,8 @@ class FWIRunnerMixin:
         # seconds (no-op for every other loss kind).
         set_loss_dt(effective_dt)
 
-        _cfl_precheck(spec, init_models, effective_dt, dist_info)
+        # CFL pre-check from the init_model vmax.
+        _cfl_precheck(init_models[0], float(spec.grid.dh), effective_dt, dist_info)
 
         solver = _build_solver(
             spec.physics, spec.backend, shape, spec.grid.dh, effective_dt, effective_nt, dev
@@ -1425,180 +1372,30 @@ class FWIRunnerMixin:
             if dist_info.is_root:
                 print(f"[fwi] signal received during setup; skipping training loop.")
 
+        run = _FWIRun(
+            spec=spec, task_dir=task_dir, dev=dev, dist_info=dist_info,
+            equation_cls=equation_cls, required_names=required_names,
+            state=state, stages=stages, total_epochs=total_epochs,
+            progress=progress, stopper=stopper, water=water, losses=losses,
+            stage_epoch_boundaries=stage_epoch_boundaries,
+            snapshots_dir=snapshots_dir, qc_dir=qc_dir, qc_enabled=qc_enabled,
+            c2f=_c2f, c2f_on=_c2f_on, tv_prior=tv_prior,
+            smooth_weight=smooth_weight,
+            diffusion=(diff_prior, diff_weight, diff_weight_mode, diff_kind,
+                       diff_every, diff_start_band, diff_sds_t),
+            gsmooth=_gsmooth, epoch_global=epoch_global, scheduler=scheduler,
+            resume_lrs=resume_lrs, interrupted=interrupted,
+            interrupted_at_epoch=interrupted_at_epoch,
+        )
         for stage_idx, stage in enumerate(stages):
-            if interrupted:
+            if run.interrupted:
                 break
-            stage_offset = sum(s.epochs for s in stages[:stage_idx])
-            already_done_in_stage = max(0, epoch_global - stage_offset)
-            remaining = stage.epochs - already_done_in_stage
-            if remaining <= 0:
-                continue
-
-            # A held L-BFGS closure keeps the previous stage's obs alive.
-            _release_stage_closure(state.get("optimizer"))
-            # Free GPU memory held by the previous stage's solver / state
-            # before allocating the next one — boundary buffers / wavefield
-            # caches can hold hundreds of MB to many GB.
-            if stage_idx > 0 and torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-            _prepare_stage(
-                spec=spec, stage=stage, state=state,
-                equation_cls=equation_cls, required_names=required_names,
-                dev=dev, dist_info=dist_info, stage_idx=stage_idx,
-                resumed=already_done_in_stage > 0,
-            )
-            # _prepare_stage may have rebuilt the optimizer and has reset its
-            # lr to the stage base; put the whole-run schedule on it at this
-            # epoch (and, inside a resumed stage, the checkpointed lr).
-            scheduler = _bind_stage_scheduler(
-                spec.scheduler, state["optimizer"], total_epochs, epoch_global,
-                resume_lrs=resume_lrs if already_done_in_stage else None)
-            resume_lrs = None
-
-            # Record stage-end epoch index for the final loss-curve QC
-            # (shading boundaries). Use the absolute epoch counter.
-            stage_epoch_boundaries.append(epoch_global + remaining)
-
-            if dist_info.is_root:
-                print(f"[fwi] stage {stage_idx} ({remaining}/{stage.epochs} epochs) "
-                      f"lr_scale={stage.lr_scale} wavelet_overridden={stage.wavelet is not None}")
-            progress.event("stage", stage=stage_idx, epochs=stage.epochs,
-                           remaining=remaining, first_epoch=epoch_global,
-                           band=band_desc(stage.bandpass), dh=state["dh"],
-                           dt=state["dt"], nt=state["nt"],
-                           shape=list(state["shape"]),
-                           batchsize=state["batchsize"],
-                           lr_scale=stage.lr_scale)
-            # Build the per-batch local-window context once per stage and
-            # pass it through; the chunk dispatcher inside _fwi_train_step
-            # uses it to compute fresh windows + cached solvers per chunk.
-            local_window_ctx = _stage_local_window_ctx(spec, state)
-            # Per-stage syn bandpass: matches obs's per-stage bandpass so the
-            # loss compares like-for-like. fwi_workflow-dev does the same via
-            # ``_apply_torch_filter`` on syn (sweep_fwi.py:1040). When the
-            # stage's bandpass ``target == 'wavelet'``, the wavelet was
-            # pre-filtered at stage entry and syn is naturally band-limited;
-            # we skip the per-iteration syn filter to save autograd cost.
-            stage_bandpass = stage.bandpass
-            if stage_bandpass is not None \
-                    and getattr(stage_bandpass, "target", "syn") == "wavelet":
-                stage_bandpass = None  # already applied to wavelet
-            # water: pin on a grid model -> zero its gradient and re-stamp it
-            # every step (a reparam network pins at render time instead).
-            _pin_mask = (state.get("water_mask")
-                         if (water is not None and water.pin
-                             and state.get("reparam_net") is None) else None)
-            for _ in range(remaining):
-                # coarse-to-fine: advance the encoder level mask by whole-run
-                # progress before rendering/backprop this epoch (no-op unless
-                # reparam.hash.c2f is on and the encoder is CoarseToFine). A
-                # level a growing grid adds runs at the network's lr, on the
-                # stage's schedule.
-                if _c2f_on:
-                    _net = state.get("reparam_net")
-                    if _has_hash_schedule(_net):
-                        _act = _advance_hash_schedule(
-                            _net, epoch_global / max(1, total_epochs - 1),
-                            _c2f, state.get("optimizer"), scheduler)
-                        if _act is not None and dist_info.is_root and (
-                                epoch_global < 3 or epoch_global % 20 == 0):
-                            print(f"[fwi] c2f epoch {epoch_global}: active levels "
-                                  f"{_act[0]:.2f}/{_act[1]}")
-                # Only save the obs/syn snapshot for QC when QC actually fires
-                # this iter. Without this gate every iter pays a ~250 ms D2H
-                # copy of syn+obs_chunk (~300 MB) into a dict that's discarded
-                # next iter.
-                _take_qc_snap = qc_enabled and dist_info.is_root and (
-                    epoch_global % spec.qc.every_n_epochs == 0
-                    or epoch_global == total_epochs - 1
-                )
-                # Diffusion prior fires every ``diff_every`` steps, only from
-                # stage ``diff_start_band`` on (let the low bands invert freely
-                # before projecting onto the — possibly OOD — prior manifold).
-                _diff_apply = (
-                    diff_prior is not None
-                    and (epoch_global % diff_every == 0)
-                    and (stage_idx >= diff_start_band)
-                )
-                loss_value = self._fwi_train_step(
-                    spec, state["solver"], state["wavelet"],
-                    state["sources"], state["receivers"],
-                    state["inv_in_order"], state["inv_by_name"],
-                    state["obs"], state["optimizer"],
-                    state["nshots"], dev,
-                    dist_info=dist_info,
-                    stage_batchsize=state["batchsize"],
-                    reparam_net=state.get("reparam_net"),
-                    local_window_ctx=local_window_ctx,
-                    syn_bandpass=stage_bandpass,
-                    stage_dt=state["dt"],
-                    tv_prior=tv_prior,
-                    smooth_weight=smooth_weight,
-                    diff_prior=diff_prior,
-                    diff_weight=diff_weight,
-                    diff_weight_mode=diff_weight_mode,
-                    diff_kind=diff_kind,
-                    diff_apply=_diff_apply,
-                    diff_sds_t=diff_sds_t,
-                    diff_seed=epoch_global,
-                    # each model's on the epochs its ``every`` divides, counted
-                    # over the run
-                    grad_smoothers={_n: _sm for _n, (_sm, _every) in _gsmooth.items()
-                                    if epoch_global % _every == 0},
-                    state_for_dump=state,
-                    take_qc_snapshot=_take_qc_snap,
-                    water_mask=_pin_mask,
-                )
-                losses.append(loss_value)
-                if not np.isfinite(loss_value):
-                    raise FloatingPointError(
-                        f"loss is {loss_value} at stage {stage_idx} epoch {epoch_global}: "
-                        f"the inversion diverged (try a smaller optimizer.lr, or "
-                        f"initial_step for lbfgs); stopping instead of carrying a "
-                        f"non-finite model on")
-                # the lr this step used, read before the scheduler moves it
-                step_lr = optimizer_lr(state["optimizer"])
-                if scheduler is not None:
-                    scheduler.step()
-                _hold_model_constraints(spec, state, required_names, _pin_mask, water)
-                if dist_info.is_root:
-                    print(f"[fwi] stage {stage_idx} epoch {epoch_global:04d} loss={loss_value:.6e}")
-                progress.event("iter", stage=stage_idx, epoch=epoch_global,
-                               loss=loss_value, lr=step_lr)
-
-                _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
-                                      total_epochs, progress, dist_info)
-
-                # QC artefacts (vp / Δvp / gradient / shot gather) — only
-                # at the configured cadence and only on the rank 0 process.
-                if qc_enabled and dist_info.is_root and (
-                    epoch_global % spec.qc.every_n_epochs == 0
-                    or epoch_global == total_epochs - 1
-                ):
-                    self._run_epoch_qc_safe(
-                        spec=spec, state=state, qc_dir=qc_dir,
-                        epoch=epoch_global, dev=dev,
-                    )
-
-                _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
-                                       stage_idx, dist_info)
-                # Honor graceful-stop request now that the checkpoint for the
-                # just-completed epoch is on disk. The next ``sweep-tasks run``
-                # with ``resume: true`` will pick up at epoch_global + 1.
-                if stopper.should_stop(dist_info):
-                    interrupted = True
-                    interrupted_at_epoch = epoch_global
-                    if dist_info.is_root:
-                        print(f"[fwi] stopping after epoch {epoch_global} "
-                              f"(checkpoint.pt saved). Re-run the same YAML "
-                              f"with `resume: true` to continue.")
-                    epoch_global += 1
-                    break
-                epoch_global += 1
-            if interrupted:
+            self._fwi_run_stage(run, stage_idx, stage)
+            if run.interrupted:
                 break
 
+        interrupted = run.interrupted
+        interrupted_at_epoch = run.interrupted_at_epoch
         stopper.uninstall()
         _release_stage_closure(state.get("optimizer"))
 
@@ -2507,3 +2304,201 @@ class FWIRunnerMixin:
         )
         nshots = int(sources.shape[0])
         return sources, receivers, obs, nshots
+
+    def _fwi_epoch(self, run: _FWIRun, stage_idx: int, stage, local_window_ctx,
+                       stage_bandpass, _pin_mask) -> None:
+        """One epoch of the stage: the optimizer step, then the scheduler, the
+        model constraints, snapshots, QC and the checkpoint. Appends the loss to
+        ``run.losses``; the caller advances ``run.epoch_global``."""
+        spec, state, dev, dist_info = run.spec, run.state, run.dev, run.dist_info
+        required_names, total_epochs = run.required_names, run.total_epochs
+        progress, losses, water = run.progress, run.losses, run.water
+        epoch_global, scheduler = run.epoch_global, run.scheduler
+        _c2f, _c2f_on, _gsmooth = run.c2f, run.c2f_on, run.gsmooth
+        qc_enabled, qc_dir = run.qc_enabled, run.qc_dir
+        task_dir, snapshots_dir = run.task_dir, run.snapshots_dir
+        tv_prior, smooth_weight = run.tv_prior, run.smooth_weight
+        (diff_prior, diff_weight, diff_weight_mode, diff_kind, diff_every,
+         diff_start_band, diff_sds_t) = run.diffusion
+        # coarse-to-fine: advance the encoder level mask by whole-run
+        # progress before rendering/backprop this epoch (no-op unless
+        # reparam.hash.c2f is on and the encoder is CoarseToFine). A
+        # level a growing grid adds runs at the network's lr, on the
+        # stage's schedule.
+        if _c2f_on:
+            _net = state.get("reparam_net")
+            if _has_hash_schedule(_net):
+                _act = _advance_hash_schedule(
+                    _net, epoch_global / max(1, total_epochs - 1),
+                    _c2f, state.get("optimizer"), scheduler)
+                if _act is not None and dist_info.is_root and (
+                        epoch_global < 3 or epoch_global % 20 == 0):
+                    print(f"[fwi] c2f epoch {epoch_global}: active levels "
+                          f"{_act[0]:.2f}/{_act[1]}")
+        # Only save the obs/syn snapshot for QC when QC actually fires
+        # this iter. Without this gate every iter pays a ~250 ms D2H
+        # copy of syn+obs_chunk (~300 MB) into a dict that's discarded
+        # next iter.
+        _take_qc_snap = qc_enabled and dist_info.is_root and (
+            epoch_global % spec.qc.every_n_epochs == 0
+            or epoch_global == total_epochs - 1
+        )
+        # Diffusion prior fires every ``diff_every`` steps, only from
+        # stage ``diff_start_band`` on (let the low bands invert freely
+        # before projecting onto the — possibly OOD — prior manifold).
+        _diff_apply = (
+            diff_prior is not None
+            and (epoch_global % diff_every == 0)
+            and (stage_idx >= diff_start_band)
+        )
+        loss_value = self._fwi_train_step(
+            spec, state["solver"], state["wavelet"],
+            state["sources"], state["receivers"],
+            state["inv_in_order"], state["inv_by_name"],
+            state["obs"], state["optimizer"],
+            state["nshots"], dev,
+            dist_info=dist_info,
+            stage_batchsize=state["batchsize"],
+            reparam_net=state.get("reparam_net"),
+            local_window_ctx=local_window_ctx,
+            syn_bandpass=stage_bandpass,
+            stage_dt=state["dt"],
+            tv_prior=tv_prior,
+            smooth_weight=smooth_weight,
+            diff_prior=diff_prior,
+            diff_weight=diff_weight,
+            diff_weight_mode=diff_weight_mode,
+            diff_kind=diff_kind,
+            diff_apply=_diff_apply,
+            diff_sds_t=diff_sds_t,
+            diff_seed=epoch_global,
+            # each model's on the epochs its ``every`` divides, counted
+            # over the run
+            grad_smoothers={_n: _sm for _n, (_sm, _every) in _gsmooth.items()
+                            if epoch_global % _every == 0},
+            state_for_dump=state,
+            take_qc_snapshot=_take_qc_snap,
+            water_mask=_pin_mask,
+        )
+        losses.append(loss_value)
+        if not np.isfinite(loss_value):
+            raise FloatingPointError(
+                f"loss is {loss_value} at stage {stage_idx} epoch {epoch_global}: "
+                f"the inversion diverged (try a smaller optimizer.lr, or "
+                f"initial_step for lbfgs); stopping instead of carrying a "
+                f"non-finite model on")
+        # the lr this step used, read before the scheduler moves it
+        step_lr = optimizer_lr(state["optimizer"])
+        if scheduler is not None:
+            scheduler.step()
+        _hold_model_constraints(spec, state, required_names, _pin_mask, water)
+        if dist_info.is_root:
+            print(f"[fwi] stage {stage_idx} epoch {epoch_global:04d} loss={loss_value:.6e}")
+        progress.event("iter", stage=stage_idx, epoch=epoch_global,
+                       loss=loss_value, lr=step_lr)
+
+        _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
+                              total_epochs, progress, dist_info)
+
+        # QC artefacts (vp / Δvp / gradient / shot gather) — only
+        # at the configured cadence and only on the rank 0 process.
+        if qc_enabled and dist_info.is_root and (
+            epoch_global % spec.qc.every_n_epochs == 0
+            or epoch_global == total_epochs - 1
+        ):
+            self._run_epoch_qc_safe(
+                spec=spec, state=state, qc_dir=qc_dir,
+                epoch=epoch_global, dev=dev,
+            )
+
+        _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
+                               stage_idx, dist_info)
+
+    def _fwi_run_stage(self, run: _FWIRun, stage_idx: int, stage) -> None:
+        """Run what is left of one stage: prepare its grid, data and optimizer,
+        bind the scheduler, then one ``_fwi_epoch`` per remaining epoch. Stops
+        early, with ``run.interrupted`` set, on a graceful-stop request."""
+        import torch
+
+        spec, state, dev, dist_info = run.spec, run.state, run.dev, run.dist_info
+        stages, total_epochs = run.stages, run.total_epochs
+        equation_cls, required_names = run.equation_cls, run.required_names
+        progress, water, stopper = run.progress, run.water, run.stopper
+        stage_epoch_boundaries = run.stage_epoch_boundaries
+        stage_offset = sum(s.epochs for s in stages[:stage_idx])
+        already_done_in_stage = max(0, run.epoch_global - stage_offset)
+        remaining = stage.epochs - already_done_in_stage
+        if remaining <= 0:
+            return
+
+        # A held L-BFGS closure keeps the previous stage's obs alive.
+        _release_stage_closure(state.get("optimizer"))
+        # Free GPU memory held by the previous stage's solver / state
+        # before allocating the next one — boundary buffers / wavefield
+        # caches can hold hundreds of MB to many GB.
+        if stage_idx > 0 and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        _prepare_stage(
+            spec=spec, stage=stage, state=state,
+            equation_cls=equation_cls, required_names=required_names,
+            dev=dev, dist_info=dist_info, stage_idx=stage_idx,
+            resumed=already_done_in_stage > 0,
+        )
+        # _prepare_stage may have rebuilt the optimizer and has reset its
+        # lr to the stage base; put the whole-run schedule on it at this
+        # epoch (and, inside a resumed stage, the checkpointed lr).
+        run.scheduler = _bind_stage_scheduler(
+            spec.scheduler, state["optimizer"], total_epochs, run.epoch_global,
+            resume_lrs=run.resume_lrs if already_done_in_stage else None)
+        run.resume_lrs = None
+
+        # Record stage-end epoch index for the final loss-curve QC
+        # (shading boundaries). Use the absolute epoch counter.
+        stage_epoch_boundaries.append(run.epoch_global + remaining)
+
+        if dist_info.is_root:
+            print(f"[fwi] stage {stage_idx} ({remaining}/{stage.epochs} epochs) "
+                  f"lr_scale={stage.lr_scale} wavelet_overridden={stage.wavelet is not None}")
+        progress.event("stage", stage=stage_idx, epochs=stage.epochs,
+                       remaining=remaining, first_epoch=run.epoch_global,
+                       band=band_desc(stage.bandpass), dh=state["dh"],
+                       dt=state["dt"], nt=state["nt"],
+                       shape=list(state["shape"]),
+                       batchsize=state["batchsize"],
+                       lr_scale=stage.lr_scale)
+        # Build the per-batch local-window context once per stage and
+        # pass it through; the chunk dispatcher inside _fwi_train_step
+        # uses it to compute fresh windows + cached solvers per chunk.
+        local_window_ctx = _stage_local_window_ctx(spec, state)
+        # Per-stage syn bandpass: matches obs's per-stage bandpass so the
+        # loss compares like-for-like. fwi_workflow-dev does the same via
+        # ``_apply_torch_filter`` on syn (sweep_fwi.py:1040). When the
+        # stage's bandpass ``target == 'wavelet'``, the wavelet was
+        # pre-filtered at stage entry and syn is naturally band-limited;
+        # we skip the per-iteration syn filter to save autograd cost.
+        stage_bandpass = stage.bandpass
+        if stage_bandpass is not None \
+                and getattr(stage_bandpass, "target", "syn") == "wavelet":
+            stage_bandpass = None  # already applied to wavelet
+        # water: pin on a grid model -> zero its gradient and re-stamp it
+        # every step (a reparam network pins at render time instead).
+        _pin_mask = (state.get("water_mask")
+                     if (water is not None and water.pin
+                         and state.get("reparam_net") is None) else None)
+        for _ in range(remaining):
+            self._fwi_epoch(run, stage_idx, stage, local_window_ctx,
+                            stage_bandpass, _pin_mask)
+            # Honor graceful-stop request now that the checkpoint for the
+            # just-completed epoch is on disk. The next ``sweep-tasks run``
+            # with ``resume: true`` will pick up at epoch_global + 1.
+            if stopper.should_stop(dist_info):
+                run.interrupted = True
+                run.interrupted_at_epoch = run.epoch_global
+                if dist_info.is_root:
+                    print(f"[fwi] stopping after epoch {run.epoch_global} "
+                          f"(checkpoint.pt saved). Re-run the same YAML "
+                          f"with `resume: true` to continue.")
+                run.epoch_global += 1
+                break
+            run.epoch_global += 1

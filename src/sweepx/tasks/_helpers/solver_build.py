@@ -7,9 +7,14 @@ import torch
 
 from sweepx.tasks.schemas import ModelRef, PhysicsSpec
 from sweepx.tasks.introspect import CFL_RAISE, CFL_WARN, cfl_number
+from sweepx.tasks._helpers.dd import (
+    _compute_local_window,
+    _rebase_geometry_to_window,
+)
 from sweepx.tasks._helpers.geometry import _build_geometry_2d
 from sweepx.tasks._helpers.model import (
     _get_equation_class,
+    _model_array,
     _load_model_tensor,
     _model_names_for_equation,
 )
@@ -98,6 +103,39 @@ def _memory_strategy(backend):
     return mem.to_dataclass()
 
 
+def _cfl_precheck(ref, dh: float, dt: float, dist_info) -> None:
+    """CFL check on the vmax of the model ``ref`` (cheap mmap peek); skipped
+    when the model file is not there yet."""
+    try:
+        if ref.constant is not None:
+            vmax_estimate = float(ref.constant)
+        else:
+            vmax_estimate = float(_model_array(ref, mmap=True).max())
+        if vmax_estimate > 0 and dist_info.is_root:
+            _cfl_check(vmax_estimate, dh, dt)
+    except FileNotFoundError:
+        pass
+
+
+def _solver_time_axis(spec, dist_info, *, tag: str = "fwi", arrow: str = "→"):
+    """``(dt, nt)`` the solver runs at: ``time.dt`` / ``time.nt``, or
+    ``data_plan.dt_target_s`` over the same total time when the obs is
+    resampled to it. ``tag`` / ``arrow`` spell the task's log line."""
+    effective_dt = float(spec.time.dt)
+    effective_nt = int(spec.time.nt)
+    if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
+        target_dt = float(spec.data_plan.dt_target_s)
+        if abs(target_dt - effective_dt) > 1e-12:
+            new_nt = int(round(effective_dt * effective_nt / target_dt))
+            if dist_info.is_root:
+                print(f"[{tag}] data_plan.dt_target_s={target_dt}s {arrow} auto-sync "
+                      f"solver: dt {effective_dt} -> {target_dt}, nt "
+                      f"{effective_nt} -> {new_nt}")
+            effective_dt = target_dt
+            effective_nt = new_nt
+    return effective_dt, effective_nt
+
+
 def _build_solver(physics: PhysicsSpec, backend, shape: tuple[int, ...], dh: float, dt: float,
                   nt: int, dev: "torch.device") -> "Any":
     from sweep.propagator.torch import PropTorch
@@ -184,3 +222,58 @@ def _validate_single_model(equation_cls: type, ref: ModelRef) -> None:
 
 
 # ---------- FWI / LSRTM training helpers ---------------------------------
+
+
+# Local-window solvers kept per window shape (least recently used out first):
+# each c-backend solver pins GPU memory for its wavefield + PML buffers.
+_LOCAL_SOLVER_CACHE_CAP = 4
+
+
+def _local_window_solver(ctx, chunk_src, chunk_rec, physics, backend, dev):
+    """The local model window of one shot chunk.
+
+    Returns ``(window, model_slice, local_solver, local_src, local_rec)``: the
+    window bounds -- ``(z0, z1, x0, x1)`` or ``(z0, z1, y0, y1, x0, x1)`` --
+    the slice that cuts it out of a full-grid model, a solver of the window's
+    shape (cached per shape in ``ctx["solver_cache"]``) and the chunk's geometry
+    in window indices. ``ctx`` is the task's local-window context: the
+    ``local_model_window`` spec and the full grid's shape / dh / dt / nt.
+    """
+    win_spec = ctx["spec"]
+    full_shape = ctx["shape"]
+    dh = ctx["dh"]
+    window = _compute_local_window(
+        chunk_src, chunk_rec, full_shape, dh, win_spec,
+    )
+    if len(window) == 4:
+        z0, z1, x0, x1 = window
+        local_shape = (z1 - z0, x1 - x0)
+        rebase_kwargs = {"z0": z0, "x0": x0}
+        model_slice = (slice(z0, z1), slice(x0, x1))
+    else:
+        z0, z1, y0, y1, x0, x1 = window
+        local_shape = (z1 - z0, y1 - y0, x1 - x0)
+        rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
+        model_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
+    cache = ctx["solver_cache"]
+    cache_key = local_shape
+    if cache_key not in cache:
+        # Bound the cache so randomly varying windows don't accumulate
+        # solvers indefinitely. Evict the least-recently-used entry when
+        # over the cap.
+        if len(cache) >= _LOCAL_SOLVER_CACHE_CAP:
+            # dict insertion-ordered: drop the oldest entry.
+            oldest = next(iter(cache))
+            del cache[oldest]
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        cache[cache_key] = _build_solver(
+            physics, backend, local_shape,
+            dh, ctx["dt"], ctx["nt"], dev,
+        )
+    else:
+        # Move-to-end so this entry is "most recently used".
+        cache[cache_key] = cache.pop(cache_key)
+    local_solver = cache[cache_key]
+    local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
+    return window, model_slice, local_solver, local_src, local_rec
