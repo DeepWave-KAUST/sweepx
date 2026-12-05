@@ -99,6 +99,7 @@ from sweepx.tasks._helpers.stages import (
     _stage_checkpoint_fields,
 )
 from sweepx.tasks._helpers.stop import _GracefulStopper
+from sweepx.tasks._helpers.tprof import StepProfile
 from sweepx.tasks._helpers.util import _apply_seed
 from sweepx.tasks._helpers.wavelet_build import (
     _build_wavelet,
@@ -232,6 +233,34 @@ def _check_grad_smooth(spec, shape, names) -> None:
                     + " and ".join(bad) + ". The mask rows count rows of the "
                     "grid each stage runs on; fit them to every stage's grid, "
                     "or drop them.")
+
+
+_TWO_PASS_PHASES = ("render", "fwd", "loss", "bwd", "reparam")
+
+
+def _report_single_step(prof) -> None:
+    """The ``SWEEP_TASKS_TPROF=1`` line of a single-step optimizer step."""
+    ms = prof.ms
+    print(f"[tprof] zero={ms('zero'):5.1f} "
+          f"fwd={ms('fwd'):6.1f} "
+          f"bp={ms('bp'):4.1f} "
+          f"obs_h2d={ms('obs_h2d'):5.1f} "
+          f"loss={ms('loss'):4.1f} "
+          f"bwd={ms('bwd'):6.1f} "
+          f"item={ms('item'):4.1f} "
+          f"snap_d2h={ms('snap_d2h'):5.1f} "
+          f"reduce={ms('reduce'):4.1f} "
+          f"step={ms('step'):5.1f} "
+          f"TOTAL={prof.total * 1000.0:6.1f}ms")
+
+
+def _report_two_pass(prof) -> None:
+    """The ``SWEEP_TASKS_TPROF=1`` line of a two-pass reparam optimizer step."""
+    _pf = prof.seconds
+    _tot = sum(_pf.values()) * 1e3
+    print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
+          f"loss={_pf['loss']*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
+          f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
 
 
 class FWIRunnerMixin:
@@ -1849,139 +1878,122 @@ class FWIRunnerMixin:
             # so the numbers reflect real GPU time, not kernel launch latency.
             # With obs on the CPU, ``obs_h2d`` is only the wait for a chunk that
             # ``stage_chunks`` copied during the forward; compare TOTAL instead.
-            import time as _t
-            _TPROF = os.environ.get("SWEEP_TASKS_TPROF") == "1"
-            def _sync():
-                if _TPROF and torch.cuda.is_available(): torch.cuda.synchronize()
-            if _TPROF: _sync(); _t0 = _t.perf_counter()
-            optimizer.zero_grad()
-            if _TPROF: _sync(); _t_zero = _t.perf_counter()
-            acc_loss_local = 0.0
-            sill_sum = None
-            rill_sum = None
-            with stage_chunks(obs, chunks, dev) as staged_obs:
-                for chunk_idx_in_iter, chunk in enumerate(chunks):
-                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
-                    if _TPROF: _sync(); _t_pre = _t.perf_counter()
-                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                    if _TPROF: _sync(); _t_fwd = _t.perf_counter()
-                    if syn_bandpass is not None and stage_dt is not None:
-                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                  stage_dt, order=syn_bandpass.order)
-                    if _TPROF: _sync(); _t_bp = _t.perf_counter()
-                    obs_chunk = next(staged_obs)
-                    if _TPROF: _sync(); _t_obs = _t.perf_counter()
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                       window_mode=_MASK_WINDOW(spec))
-                    if _TPROF: _sync(); _t_loss = _t.perf_counter()
-                    (loss_t / global_norm).backward()
-                    if _TPROF: _sync(); _t_bwd = _t.perf_counter()
-                    acc_loss_local += float(loss_t.detach().cpu())
-                    if _TPROF: _sync(); _t_item = _t.perf_counter()
+            with StepProfile(_report_single_step) as prof:
+                optimizer.zero_grad()
+                prof.lap("zero")
+                acc_loss_local = 0.0
+                sill_sum = None
+                rill_sum = None
+                with stage_chunks(obs, chunks, dev) as staged_obs:
+                    for chunk_idx_in_iter, chunk in enumerate(chunks):
+                        models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
+                        prof.lap("pre")
+                        syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
+                        prof.lap("fwd")
+                        if syn_bandpass is not None and stage_dt is not None:
+                            syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
+                                                      stage_dt, order=syn_bandpass.order)
+                        prof.lap("bp")
+                        obs_chunk = next(staged_obs)
+                        prof.lap("obs_h2d")
+                        loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
+                                           window_mode=_MASK_WINDOW(spec))
+                        prof.lap("loss")
+                        (loss_t / global_norm).backward()
+                        prof.lap("bwd")
+                        acc_loss_local += float(loss_t.detach().cpu())
+                        prof.lap("item")
+                        if illum_on:
+                            sill_sum, rill_sum = _accumulate_illumination(
+                                chunk_solver, sill_sum, rill_sum,
+                            )
+                        # Snapshot last chunk for QC reuse (avoid running a fresh
+                        # forward inside ``_run_epoch_qc_safe._extract``). Only the
+                        # final chunk's syn/obs survive across iters; QC at every
+                        # show_every iter will see the most recent train batch.
+                        if (take_qc_snapshot
+                                and dist_info.is_root
+                                and chunk_idx_in_iter == len(chunks) - 1):
+                            self._last_qc_snapshot = {
+                                "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
+                                "syn": syn.detach().to("cpu"),
+                                "obs": obs_chunk.detach().to("cpu"),
+                            }
+                            self._maybe_dump_loss_inputs(
+                                obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
+                                state=state_for_dump,
+                            )
+                        prof.lap("snap_d2h")
+                if reparam_net is None:
+                    zero_water_grad_(inv_in_order, water_mask)
+                    _dist.all_reduce_grad_sum(inv_in_order, dist_info)
                     if illum_on:
-                        sill_sum, rill_sum = _accumulate_illumination(
-                            chunk_solver, sill_sum, rill_sum,
+                        # Match the gradient's all-reduce so multi-rank accumulation
+                        # is consistent. We only support per-cell vp illumination
+                        # here (the only inverted model in OBN FWI).
+                        if sill_sum is not None and rill_sum is not None:
+                            _dist.all_reduce_sum_inplace(sill_sum, dist_info)
+                            _dist.all_reduce_sum_inplace(rill_sum, dist_info)
+                        vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
+                        _apply_illumination_precond(
+                            vp_grad, sill_sum, rill_sum,
+                            eps=illum_spec.epsilon, exponent=illum_spec.exponent,
+                            relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                         )
-                    # Snapshot last chunk for QC reuse (avoid running a fresh
-                    # forward inside ``_run_epoch_qc_safe._extract``). Only the
-                    # final chunk's syn/obs survive across iters; QC at every
-                    # show_every iter will see the most recent train batch.
-                    if (take_qc_snapshot
-                            and dist_info.is_root
-                            and chunk_idx_in_iter == len(chunks) - 1):
-                        self._last_qc_snapshot = {
-                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                            "syn": syn.detach().to("cpu"),
-                            "obs": obs_chunk.detach().to("cpu"),
-                        }
-                        self._maybe_dump_loss_inputs(
-                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                            state=state_for_dump,
-                        )
-                    if _TPROF: _sync(); _t_snap = _t.perf_counter()
-            if reparam_net is None:
-                zero_water_grad_(inv_in_order, water_mask)
-                _dist.all_reduce_grad_sum(inv_in_order, dist_info)
-                if illum_on:
-                    # Match the gradient's all-reduce so multi-rank accumulation
-                    # is consistent. We only support per-cell vp illumination
-                    # here (the only inverted model in OBN FWI).
-                    if sill_sum is not None and rill_sum is not None:
-                        _dist.all_reduce_sum_inplace(sill_sum, dist_info)
-                        _dist.all_reduce_sum_inplace(rill_sum, dist_info)
-                    vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
-                    _apply_illumination_precond(
-                        vp_grad, sill_sum, rill_sum,
-                        eps=illum_spec.epsilon, exponent=illum_spec.exponent,
-                        relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
+                else:
+                    _dist.all_reduce_grad_sum(
+                        [p for p in reparam_net.parameters() if p.grad is not None],
+                        dist_info,
                     )
-            else:
-                _dist.all_reduce_grad_sum(
-                    [p for p in reparam_net.parameters() if p.grad is not None],
-                    dist_info,
-                )
-                if illum_on and dist_info.is_root:
-                    # Reparam + single_step: net params don't have a per-cell
-                    # illumination correspondence. Use two_pass_full instead
-                    # to get illumination preconditioning on the leaf gradient
-                    # before the network backward.
-                    print("[illum] WARN: illumination_precondition is "
-                          "a no-op under reparam.backward_mode='single_step'. "
-                          "Switch to 'two_pass_full' to enable it.")
-            # Smoothing prior (single-step / grid path): add ∂(w·TV)/∂v after
-            # the data-gradient all-reduce, before the step.
-            if tv_prior is not None:
-                if reparam_net is None:
-                    _vp = inv_by_name.get("vp")
-                    if _vp is not None and _vp.requires_grad:
-                        (smooth_weight * tv_prior(_vp)).backward()
-                else:
-                    (smooth_weight * tv_prior(reparam_net())).backward()
-            # Diffusion (DDPM) prior — accumulate its gradient onto the (already
-            # all-reduced) data gradient, gated by diff_apply (every N steps /
-            # from start_band). Deterministic RED is identical on every rank so
-            # it keeps params in sync; SDS is reseeded per rank inside the helper.
-            if diff_prior is not None and diff_apply:
-                if reparam_net is None:
-                    _dvp = inv_by_name.get("vp")
-                    _dleaves, _drender = [_dvp], (lambda: _dvp)
-                else:
-                    _dleaves = list(reparam_net.parameters())
-                    _drender = (lambda: reparam_net())
-                self._apply_diffusion_prior(
-                    diff_prior, diff_kind, diff_weight, diff_weight_mode,
-                    diff_sds_t, diff_seed, _dleaves, _drender, dist_info,
-                )
-            # Gaussian gradient smoothing, each model with its own smoother
-            # (``grad_smoothers``: model name -> the smoother due this step),
-            # just before the step so it smooths the FINAL (data + TV) gradient.
-            if grad_smoothers and reparam_net is None:
-                with torch.no_grad():
-                    for _name, _smooth in grad_smoothers.items():
-                        _g = inv_by_name[_name].grad
-                        if _g is not None:
-                            _g.copy_(_smooth(_g))
-                # Re-apply the water freeze AFTER smoothing: a Gaussian
-                # z-conv smears gradient from the free cells back into the
-                # water, which optimizer.step would then update. Cheap
-                # re-zero.
-                zero_water_grad_(inv_in_order, water_mask)
-            if _TPROF: _sync(); _t_reduce = _t.perf_counter()
-            optimizer.step()
-            if _TPROF:
-                _sync(); _t_step = _t.perf_counter()
-                _ms = lambda a, b: (b - a) * 1000.0
-                print(f"[tprof] zero={_ms(_t0,_t_zero):5.1f} "
-                      f"fwd={_ms(_t_pre,_t_fwd):6.1f} "
-                      f"bp={_ms(_t_fwd,_t_bp):4.1f} "
-                      f"obs_h2d={_ms(_t_bp,_t_obs):5.1f} "
-                      f"loss={_ms(_t_obs,_t_loss):4.1f} "
-                      f"bwd={_ms(_t_loss,_t_bwd):6.1f} "
-                      f"item={_ms(_t_bwd,_t_item):4.1f} "
-                      f"snap_d2h={_ms(_t_item,_t_snap):5.1f} "
-                      f"reduce={_ms(_t_snap,_t_reduce):4.1f} "
-                      f"step={_ms(_t_reduce,_t_step):5.1f} "
-                      f"TOTAL={_ms(_t0,_t_step):6.1f}ms")
+                    if illum_on and dist_info.is_root:
+                        # Reparam + single_step: net params don't have a per-cell
+                        # illumination correspondence. Use two_pass_full instead
+                        # to get illumination preconditioning on the leaf gradient
+                        # before the network backward.
+                        print("[illum] WARN: illumination_precondition is "
+                              "a no-op under reparam.backward_mode='single_step'. "
+                              "Switch to 'two_pass_full' to enable it.")
+                # Smoothing prior (single-step / grid path): add ∂(w·TV)/∂v after
+                # the data-gradient all-reduce, before the step.
+                if tv_prior is not None:
+                    if reparam_net is None:
+                        _vp = inv_by_name.get("vp")
+                        if _vp is not None and _vp.requires_grad:
+                            (smooth_weight * tv_prior(_vp)).backward()
+                    else:
+                        (smooth_weight * tv_prior(reparam_net())).backward()
+                # Diffusion (DDPM) prior — accumulate its gradient onto the (already
+                # all-reduced) data gradient, gated by diff_apply (every N steps /
+                # from start_band). Deterministic RED is identical on every rank so
+                # it keeps params in sync; SDS is reseeded per rank inside the helper.
+                if diff_prior is not None and diff_apply:
+                    if reparam_net is None:
+                        _dvp = inv_by_name.get("vp")
+                        _dleaves, _drender = [_dvp], (lambda: _dvp)
+                    else:
+                        _dleaves = list(reparam_net.parameters())
+                        _drender = (lambda: reparam_net())
+                    self._apply_diffusion_prior(
+                        diff_prior, diff_kind, diff_weight, diff_weight_mode,
+                        diff_sds_t, diff_seed, _dleaves, _drender, dist_info,
+                    )
+                # Gaussian gradient smoothing, each model with its own smoother
+                # (``grad_smoothers``: model name -> the smoother due this step),
+                # just before the step so it smooths the FINAL (data + TV) gradient.
+                if grad_smoothers and reparam_net is None:
+                    with torch.no_grad():
+                        for _name, _smooth in grad_smoothers.items():
+                            _g = inv_by_name[_name].grad
+                            if _g is not None:
+                                _g.copy_(_smooth(_g))
+                    # Re-apply the water freeze AFTER smoothing: a Gaussian
+                    # z-conv smears gradient from the free cells back into the
+                    # water, which optimizer.step would then update. Cheap
+                    # re-zero.
+                    zero_water_grad_(inv_in_order, water_mask)
+                prof.lap("reduce")
+                optimizer.step()
+                prof.lap("step")
         else:
             # ---- (B) two-pass: solver phase against a leaf, then net phase ----
             optimizer.zero_grad()
@@ -1990,186 +2002,176 @@ class FWIRunnerMixin:
             # two-pass timing the QC line prints is NOT cuda-synced, so the
             # solver-adjoint async tail bleeds into reparam_bwd. This block
             # measures real wall-time per phase.
-            import time as _tm
-            _TPROF = os.environ.get("SWEEP_TASKS_TPROF") == "1"
-            def _sync():
-                if _TPROF and torch.cuda.is_available(): torch.cuda.synchronize()
-            _pf = {"render": 0.0, "fwd": 0.0, "loss": 0.0, "bwd": 0.0, "reparam": 0.0}
-            if _TPROF: _sync(); _t_a = _tm.perf_counter()
+            with StepProfile(_report_two_pass if dist_info.is_root else None,
+                             accumulate=True, phases=_TWO_PASS_PHASES) as prof:
+                # Render the full-grid base velocity once, detached. The leaf is
+                # the autograd boundary; solver backward accumulates onto leaf.grad.
+                with torch.no_grad():
+                    base_leaf = reparam_net().detach().clone()
+                base_leaf = base_leaf.requires_grad_(True)
+                prof.lap("render")
 
-            # Render the full-grid base velocity once, detached. The leaf is
-            # the autograd boundary; solver backward accumulates onto leaf.grad.
-            with torch.no_grad():
-                base_leaf = reparam_net().detach().clone()
-            base_leaf = base_leaf.requires_grad_(True)
-            if _TPROF: _sync(); _pf["render"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-
-            # Per-chunk forward + backward (autograd graph from solver to leaf).
-            # ``_chunk_inputs`` already handles local-window slicing if enabled;
-            # we just substitute the leaf for the network output and reuse the
-            # window logic.
-            def _two_pass_chunk_inputs(chunk_idx, leaf):
-                chunk_src = sources[chunk_idx]
-                chunk_rec = receivers[chunk_idx]
-                if local_window_ctx is None:
-                    models = [leaf]
-                    # Opt-in backward illumination on the new c-core (perf/
-                    # acoustic-bwd-skip-illum): the two-pass reparam path must
-                    # enable it too, else solver.source_illumination stays None
-                    # and the illum precond silently no-ops (the single-step
-                    # chunk helper already does this). Harmless on older cores.
+                # Per-chunk forward + backward (autograd graph from solver to leaf).
+                # ``_chunk_inputs`` already handles local-window slicing if enabled;
+                # we just substitute the leaf for the network output and reuse the
+                # window logic.
+                def _two_pass_chunk_inputs(chunk_idx, leaf):
+                    chunk_src = sources[chunk_idx]
+                    chunk_rec = receivers[chunk_idx]
+                    if local_window_ctx is None:
+                        models = [leaf]
+                        # Opt-in backward illumination on the new c-core (perf/
+                        # acoustic-bwd-skip-illum): the two-pass reparam path must
+                        # enable it too, else solver.source_illumination stays None
+                        # and the illum precond silently no-ops (the single-step
+                        # chunk helper already does this). Harmless on older cores.
+                        if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
+                            try:
+                                solver.compute_illumination = True
+                            except Exception:
+                                pass
+                        return models, solver, chunk_src, chunk_rec
+                    win_spec = local_window_ctx["spec"]
+                    full_shape = local_window_ctx["shape"]
+                    dh = local_window_ctx["dh"]
+                    window = _compute_local_window(
+                        chunk_src, chunk_rec, full_shape, dh, win_spec,
+                    )
+                    if len(window) == 4:
+                        z0, z1, x0, x1 = window
+                        local_shape = (z1 - z0, x1 - x0)
+                        rebase_kwargs = {"z0": z0, "x0": x0}
+                        leaf_slice = (slice(z0, z1), slice(x0, x1))
+                    else:
+                        z0, z1, y0, y1, x0, x1 = window
+                        local_shape = (z1 - z0, y1 - y0, x1 - x0)
+                        rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
+                        leaf_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
+                    cache = local_window_ctx["solver_cache"]
+                    cache_key = local_shape
+                    if cache_key not in cache:
+                        # See note above _chunk_inputs: bound the cache to 4
+                        # entries (LRU) so varying batches don't accumulate
+                        # solvers indefinitely.
+                        if len(cache) >= 4:
+                            oldest = next(iter(cache))
+                            del cache[oldest]
+                            if torch.cuda.is_available():
+                                torch.cuda.empty_cache()
+                        cache[cache_key] = _build_solver(
+                            spec.physics, spec.backend, local_shape,
+                            dh, local_window_ctx["dt"], local_window_ctx["nt"], dev,
+                        )
+                    else:
+                        cache[cache_key] = cache.pop(cache_key)  # touch (LRU)
+                    local_solver = cache[cache_key]
+                    local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
+                    # View into leaf — gradient scatters back to leaf.grad on backward.
+                    models = [leaf[leaf_slice].contiguous()]
                     if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
                         try:
-                            solver.compute_illumination = True
+                            local_solver.compute_illumination = True
                         except Exception:
                             pass
-                    return models, solver, chunk_src, chunk_rec
-                win_spec = local_window_ctx["spec"]
-                full_shape = local_window_ctx["shape"]
-                dh = local_window_ctx["dh"]
-                window = _compute_local_window(
-                    chunk_src, chunk_rec, full_shape, dh, win_spec,
-                )
-                if len(window) == 4:
-                    z0, z1, x0, x1 = window
-                    local_shape = (z1 - z0, x1 - x0)
-                    rebase_kwargs = {"z0": z0, "x0": x0}
-                    leaf_slice = (slice(z0, z1), slice(x0, x1))
-                else:
-                    z0, z1, y0, y1, x0, x1 = window
-                    local_shape = (z1 - z0, y1 - y0, x1 - x0)
-                    rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-                    leaf_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-                cache = local_window_ctx["solver_cache"]
-                cache_key = local_shape
-                if cache_key not in cache:
-                    # See note above _chunk_inputs: bound the cache to 4
-                    # entries (LRU) so varying batches don't accumulate
-                    # solvers indefinitely.
-                    if len(cache) >= 4:
-                        oldest = next(iter(cache))
-                        del cache[oldest]
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-                    cache[cache_key] = _build_solver(
-                        spec.physics, spec.backend, local_shape,
-                        dh, local_window_ctx["dt"], local_window_ctx["nt"], dev,
+                    return models, local_solver, local_src, local_rec
+
+                sill_sum = None
+                rill_sum = None
+                with stage_chunks(obs, chunks, dev) as staged_obs:
+                    for chunk_idx_in_iter, chunk in enumerate(chunks):
+                        models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(chunk, base_leaf)
+                        prof.restart()
+                        syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
+                        prof.lap("fwd")
+                        if syn_bandpass is not None and stage_dt is not None:
+                            syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
+                                                      stage_dt, order=syn_bandpass.order)
+                        obs_chunk = next(staged_obs)
+                        loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
+                                           window_mode=_MASK_WINDOW(spec))
+                        prof.lap("loss")
+                        (loss_t / global_norm).backward()
+                        prof.lap("bwd")
+                        acc_loss_local += float(loss_t.detach().cpu())
+                        if illum_on:
+                            sill_sum, rill_sum = _accumulate_illumination(
+                                chunk_solver, sill_sum, rill_sum,
+                            )
+                        # Snapshot last chunk for QC reuse (see single-step branch).
+                        if dist_info.is_root and chunk_idx_in_iter == len(chunks) - 1:
+                            self._last_qc_snapshot = {
+                                "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
+                                "syn": syn.detach().to("cpu"),
+                                "obs": obs_chunk.detach().to("cpu"),
+                            }
+                            self._maybe_dump_loss_inputs(
+                                obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
+                                state=state_for_dump,
+                            )
+
+                # leaf.grad now holds the full-grid FWI gradient ∂L/∂v.
+                # Push it through the network in a second pass.
+                v_grad = base_leaf.grad
+                # Debug: dump the RAW velocity gradient dL/dvp on the FIRST outer
+                # step (= init model), before illum/smooth. SWEEP_DUMP_GRAD=1.
+                # v_grad here is this rank's partial (the leaf all-reduce happens
+                # implicitly via the network backward), so sum across ranks first.
+                if (os.environ.get("SWEEP_DUMP_GRAD") == "1"
+                        and not getattr(self, "_csg_grad_dumped", False)
+                        and v_grad is not None):
+                    _gd = v_grad.detach().clone()
+                    if dist_info.is_distributed:
+                        _dist.all_reduce_sum_inplace(_gd, dist_info)
+                    if dist_info.is_root:
+                        import numpy as _np
+                        _dd = os.environ.get("SWEEP_DUMP_DIR", "/tmp")
+                        _np.save(_dd + "/grad_raw.npy", _gd.detach().cpu().numpy())
+                        print(f"[dump] raw dL/dvp -> {_dd}/grad_raw.npy "
+                              f"shape={tuple(_gd.shape)}", flush=True)
+                    self._csg_grad_dumped = True
+                # Illumination precondition the leaf gradient BEFORE the
+                # network backward so the network sees the preconditioned
+                # velocity gradient. The all-reduce of the leaf gradient
+                # happens implicitly via the network backward (each rank
+                # computes its own contribution and gradients on net params
+                # are all_reduced after).
+                if illum_on and v_grad is not None:
+                    if sill_sum is not None and rill_sum is not None:
+                        _dist.all_reduce_sum_inplace(sill_sum, dist_info)
+                        _dist.all_reduce_sum_inplace(rill_sum, dist_info)
+                    _apply_illumination_precond(
+                        v_grad, sill_sum, rill_sum,
+                        eps=illum_spec.epsilon, exponent=illum_spec.exponent,
+                        relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
+                    )
+                # Smoothing prior: add ∂(w·TV)/∂v to the (illum-preconditioned)
+                # leaf gradient BEFORE pushing it through the network — matches the
+                # plan-streaming path's order (illum, then smooth). base_leaf carries
+                # requires_grad, so reg_loss.backward() accumulates into
+                # base_leaf.grad (which v_grad aliases).
+                if tv_prior is not None and v_grad is not None:
+                    reg_loss = smooth_weight * tv_prior(base_leaf)
+                    reg_loss.backward()
+                if v_grad is None:
+                    # Nothing actually backpropped (e.g. all chunks were empty);
+                    # nothing to do.
+                    pass
+                elif reparam_mode == "two_pass_full":
+                    # One full-graph backward through the network with v_grad as
+                    # the gradient at the (re-rendered) output.
+                    rendered = reparam_net()
+                    # Make sure shapes agree (they always do — net renders to
+                    # base_velocity.shape and leaf came from net()).
+                    rendered.backward(v_grad)
+                elif reparam_mode == "two_pass_chunked":
+                    # Chunked re-render — memory-conscious for large grids.
+                    reparam_net.backward_velocity_gradient(
+                        v_grad, chunk_rows=int(spec.reparam.backward_chunk_rows),
                     )
                 else:
-                    cache[cache_key] = cache.pop(cache_key)  # touch (LRU)
-                local_solver = cache[cache_key]
-                local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
-                # View into leaf — gradient scatters back to leaf.grad on backward.
-                models = [leaf[leaf_slice].contiguous()]
-                if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
-                    try:
-                        local_solver.compute_illumination = True
-                    except Exception:
-                        pass
-                return models, local_solver, local_src, local_rec
+                    raise ValueError(f"unknown reparam backward_mode {reparam_mode!r}")
 
-            sill_sum = None
-            rill_sum = None
-            with stage_chunks(obs, chunks, dev) as staged_obs:
-                for chunk_idx_in_iter, chunk in enumerate(chunks):
-                    models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(chunk, base_leaf)
-                    if _TPROF: _sync(); _t_a = _tm.perf_counter()
-                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                    if _TPROF: _sync(); _pf["fwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                    if syn_bandpass is not None and stage_dt is not None:
-                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                  stage_dt, order=syn_bandpass.order)
-                    obs_chunk = next(staged_obs)
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                       window_mode=_MASK_WINDOW(spec))
-                    if _TPROF: _sync(); _pf["loss"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                    (loss_t / global_norm).backward()
-                    if _TPROF: _sync(); _pf["bwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                    acc_loss_local += float(loss_t.detach().cpu())
-                    if illum_on:
-                        sill_sum, rill_sum = _accumulate_illumination(
-                            chunk_solver, sill_sum, rill_sum,
-                        )
-                    # Snapshot last chunk for QC reuse (see single-step branch).
-                    if dist_info.is_root and chunk_idx_in_iter == len(chunks) - 1:
-                        self._last_qc_snapshot = {
-                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                            "syn": syn.detach().to("cpu"),
-                            "obs": obs_chunk.detach().to("cpu"),
-                        }
-                        self._maybe_dump_loss_inputs(
-                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                            state=state_for_dump,
-                        )
-
-            # leaf.grad now holds the full-grid FWI gradient ∂L/∂v.
-            # Push it through the network in a second pass.
-            v_grad = base_leaf.grad
-            # Debug: dump the RAW velocity gradient dL/dvp on the FIRST outer
-            # step (= init model), before illum/smooth. SWEEP_DUMP_GRAD=1.
-            # v_grad here is this rank's partial (the leaf all-reduce happens
-            # implicitly via the network backward), so sum across ranks first.
-            if (os.environ.get("SWEEP_DUMP_GRAD") == "1"
-                    and not getattr(self, "_csg_grad_dumped", False)
-                    and v_grad is not None):
-                _gd = v_grad.detach().clone()
-                if dist_info.is_distributed:
-                    _dist.all_reduce_sum_inplace(_gd, dist_info)
-                if dist_info.is_root:
-                    import numpy as _np
-                    _dd = os.environ.get("SWEEP_DUMP_DIR", "/tmp")
-                    _np.save(_dd + "/grad_raw.npy", _gd.detach().cpu().numpy())
-                    print(f"[dump] raw dL/dvp -> {_dd}/grad_raw.npy "
-                          f"shape={tuple(_gd.shape)}", flush=True)
-                self._csg_grad_dumped = True
-            # Illumination precondition the leaf gradient BEFORE the
-            # network backward so the network sees the preconditioned
-            # velocity gradient. The all-reduce of the leaf gradient
-            # happens implicitly via the network backward (each rank
-            # computes its own contribution and gradients on net params
-            # are all_reduced after).
-            if illum_on and v_grad is not None:
-                if sill_sum is not None and rill_sum is not None:
-                    _dist.all_reduce_sum_inplace(sill_sum, dist_info)
-                    _dist.all_reduce_sum_inplace(rill_sum, dist_info)
-                _apply_illumination_precond(
-                    v_grad, sill_sum, rill_sum,
-                    eps=illum_spec.epsilon, exponent=illum_spec.exponent,
-                    relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
-                )
-            # Smoothing prior: add ∂(w·TV)/∂v to the (illum-preconditioned)
-            # leaf gradient BEFORE pushing it through the network — matches the
-            # plan-streaming path's order (illum, then smooth). base_leaf carries
-            # requires_grad, so reg_loss.backward() accumulates into
-            # base_leaf.grad (which v_grad aliases).
-            if tv_prior is not None and v_grad is not None:
-                reg_loss = smooth_weight * tv_prior(base_leaf)
-                reg_loss.backward()
-            if v_grad is None:
-                # Nothing actually backpropped (e.g. all chunks were empty);
-                # nothing to do.
-                pass
-            elif reparam_mode == "two_pass_full":
-                # One full-graph backward through the network with v_grad as
-                # the gradient at the (re-rendered) output.
-                rendered = reparam_net()
-                # Make sure shapes agree (they always do — net renders to
-                # base_velocity.shape and leaf came from net()).
-                rendered.backward(v_grad)
-            elif reparam_mode == "two_pass_chunked":
-                # Chunked re-render — memory-conscious for large grids.
-                reparam_net.backward_velocity_gradient(
-                    v_grad, chunk_rows=int(spec.reparam.backward_chunk_rows),
-                )
-            else:
-                raise ValueError(f"unknown reparam backward_mode {reparam_mode!r}")
-
-            if _TPROF: _sync(); _pf["reparam"] += _tm.perf_counter() - _t_a
-            if _TPROF and dist_info.is_root:
-                _tot = sum(_pf.values()) * 1e3
-                print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
-                      f"loss={_pf['loss']*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
-                      f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
+                prof.lap("reparam")
 
             _dist.all_reduce_grad_sum(
                 [p for p in reparam_net.parameters() if p.grad is not None],
