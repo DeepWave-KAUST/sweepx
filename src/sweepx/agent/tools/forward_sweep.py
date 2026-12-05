@@ -226,7 +226,7 @@ def run_forward_sweep(args: RunForwardSweepParams) -> dict[str, Any]:
     impl = _auto_impl(args.backend_impl, device, args.equation)
     # 6. prop = mods["PropTorch"](equation, shape=vp.shape, dh=args.dh,
     #        dt=args.dt, abcn=args.abcn, free_surface=args.free_surface,
-    #        use_ckpt=False, impl="eager")
+    #        memory=Full(), impl="eager")
     #    record = prop(wavelet, sources, receivers, models=[vp])  under no_grad.
     # use_compile=False keeps the eager path pure-interpreted torch. The default
     # eager step is torch.compile'd for speed, but that invokes the system C++
@@ -234,7 +234,8 @@ def run_forward_sweep(args: RunForwardSweepParams) -> dict[str, Any]:
     # plain `pip install sweepx` box with an old or absent compiler that raises a
     # CppCompileError, so the robust default for this tool is no compile — small
     # demo shots don't need it. impl='c' runs the shipped compiled kernels.
-    impl_kwargs = {"impl": "c"} if impl == "c" else {"impl": "eager", "use_ckpt": False, "use_compile": False}
+    from sweep.propagator.options import Full
+    impl_kwargs = {"impl": "c"} if impl == "c" else {"impl": "eager", "memory": Full(), "use_compile": False}
     prop = mods["PropTorch"](
         equation, shape=(nz, nx), dh=args.dh, dt=dt,
         abcn=args.abcn, free_surface=args.free_surface, **impl_kwargs,

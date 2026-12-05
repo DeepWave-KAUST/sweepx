@@ -71,6 +71,33 @@ def _cfl_check(vmax_m_s: float, dh_m: float, dt_s: float, *, threshold: float = 
         )
 
 
+def _memory_strategy(backend):
+    """The gradient-memory mode of ``backend`` as sweep takes it.
+
+    ``backend.cuda_options.memory`` (impl='c') names the mode and its options.
+    The legacy ``backend.use_ckpt`` flag selects checkpointing in
+    ``ckpt_chunks`` chunks; with a ``memory`` block that also says ``ckpt``,
+    the block's options are the ones used. Everything else -- impl='eager'
+    without ``use_ckpt``, ``strategy: full`` -- keeps the whole forward.
+    """
+    from sweep.propagator.options import Ckpt, Full
+
+    mem = getattr(getattr(backend, "cuda_options", None), "memory", None)
+    if backend.use_ckpt:
+        if mem is not None and mem.strategy == "boundary":
+            raise ValueError(
+                "Conflicting gradient-memory mode requests: "
+                "backend.cuda_options.memory.strategy='boundary' and "
+                "backend.use_ckpt=true (checkpointing). The mode is a three-way "
+                "choice (full/boundary/ckpt); set exactly one.")
+        if mem is not None and mem.strategy == "ckpt":
+            return mem.to_dataclass()
+        return Ckpt(chunks=backend.ckpt_chunks)
+    if mem is None:
+        return Full()
+    return mem.to_dataclass()
+
+
 def _build_solver(physics: PhysicsSpec, backend, shape: tuple[int, ...], dh: float, dt: float,
                   nt: int, dev: "torch.device") -> "Any":
     from sweep.propagator.torch import PropTorch
@@ -94,31 +121,9 @@ def _build_solver(physics: PhysicsSpec, backend, shape: tuple[int, ...], dh: flo
         source_type=list(physics.source_type),
         receiver_type=list(physics.receiver_type),
     )
-    # Gradient-memory mode, across two sweep generations. A newer sweep takes
-    # a three-way ``memory=`` selector and rejects a legacy ``use_ckpt``
-    # alongside ``cuda_options.memory`` -- ``use_ckpt=False`` still counts as
-    # specified. An older one needs that explicit False, because its dict path
-    # defaulted it to True and let checkpointing quietly override boundary
-    # saving ("thought I measured bs, actually ran ckpt").
-    #
-    # So drop the kwarg only in the case the newer core actually objects to:
-    # memory options present. With none set, ``use_ckpt=False`` still has to
-    # go in, or that same True default turns checkpointing on -- which is how
-    # a wavefield task ended up refusing to return a wavefield.
-    #
-    # strategy='full' is spelled the same way, with no memory options at all:
-    # use_ckpt=False alone reads as store-all on both generations, where an
-    # older core has no 'full' in its MemoryOptions.
-    import inspect
-    _new_mem_api = "memory" in inspect.signature(PropTorch.__init__).parameters
-    _mem = getattr(getattr(backend, "cuda_options", None), "memory", None)
-    _full = _mem is not None and _mem.strategy == "full"
-    _mem_set = _mem is not None and not _full
-    if backend.use_ckpt:
-        prop_kwargs["use_ckpt"] = True
-        prop_kwargs["ckpt_chunks"] = backend.ckpt_chunks
-    elif not (_new_mem_api and _mem_set):
-        prop_kwargs["use_ckpt"] = False
+    # Gradient-memory mode: one of sweep's Full() / BoundarySaving(...) /
+    # Ckpt(...), for either impl.
+    prop_kwargs["memory"] = _memory_strategy(backend)
 
     # Irregular free-surface topography → boundary-fitted curvilinear grid.
     # PropTorch builds the metric tensors from the 1-D surface-row array.
@@ -137,15 +142,11 @@ def _build_solver(physics: PhysicsSpec, backend, shape: tuple[int, ...], dh: flo
             eager_options=eager,
         )
 
-    cuda = (backend.cuda_options.to_dataclass()
-            if backend.cuda_options is not None and not _full
-            else None)
     return PropTorch(
         equation,
         **prop_kwargs,
         backend="torch",
         impl="c",
-        cuda_options=cuda,
     )
 
 
