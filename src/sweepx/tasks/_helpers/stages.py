@@ -212,6 +212,434 @@ def _restore_stage_state(*, spec, ckpt: dict, state: dict, stages: list,
 # ---------------------------------------------------------------------------
 
 
+def _resnap_stage_geometry(state: dict, new_dh, native_dh, native_shape,
+                               stage_shape, on_native_grid, stage_idx, dist_info) -> None:
+    """Snap the pristine physical shot / receiver positions to the stage grid
+    (``new_dh``), with the receiver dedupe the geometry asks for. Writes
+    ``sources``, ``receivers``, the keep indices and ``nshots`` into ``state``."""
+    from sweepx.io.geometry import PhysicalGeometry
+    pg: PhysicalGeometry = state["pristine_physical_geom"]
+    dedupe_flag = state.get("dedupe_grid_snap", True)
+    dedup_method = state.get("dedup_method", "nearest")
+    gg, mask = pg.to_grid(
+        dh=(float(new_dh),) * pg.ndim,
+        dedupe=dedupe_flag,
+        dedup_method=dedup_method,
+    )
+    if not on_native_grid:
+        # A finer stage can round a position the native grid holds (within
+        # half a native cell of its edge) one cell past the stage edge,
+        # where the solver would record the absorbing layer. Put those on
+        # the edge node: no further than the native snap already moved them.
+        gg_n, _ = pg.to_grid(dh=(native_dh,) * pg.ndim, dedupe=False)
+        gg.sources, n_src_mv = _snap_covered(
+            gg.sources, gg_n.sources, stage_shape, native_shape)
+        gg.receivers, n_rec_mv = _snap_covered(
+            gg.receivers, gg_n.receivers, stage_shape, native_shape)
+        if (n_src_mv or n_rec_mv) and dist_info.is_root:
+            print(f"[stage {stage_idx}] moved {n_src_mv} source(s) and "
+                  f"{n_rec_mv} receiver(s) within half a native cell of the "
+                  f"model edge onto the stage grid's edge node")
+    uniform = bool(np.all(mask == mask[0:1]))
+    if not dedupe_flag or uniform:
+        # Fast path: keep all (dedupe=false) or uniform mask across shots.
+        keep_idx = np.flatnonzero(mask[0])
+        state["sources"] = gg.sources.astype(np.int64)
+        state["receivers"] = gg.receivers[:, keep_idx, :].astype(np.int64)
+        state["receiver_keep_idx"] = keep_idx
+        state["per_shot_keep_idx"] = None
+        state["nshots"] = int(state["sources"].shape[0])
+    else:
+        # Non-uniform mask path: streamer-style acquisition where the
+        # source position shifts per shot, so each shot's dedupe pattern
+        # differs. Build per-shot ``keep_idx`` arrays, then TRUNCATE to
+        # the minimum keep count across shots so the resulting tensors
+        # stay rectangular (no ragged). For each shot, ``keep_idx`` is
+        # already in receiver-index order from ``flatnonzero``; truncate
+        # via ``[:n_common]`` preserves spatial order.
+        per_shot_keep: list[np.ndarray] = [np.flatnonzero(mask[s]) for s in range(mask.shape[0])]
+        counts = np.asarray([k.size for k in per_shot_keep])
+        n_common = int(counts.min())
+        if n_common <= 0:
+            raise ValueError(
+                f"[stage {stage_idx}] dedupe removed all receivers in at least one shot"
+            )
+        truncated = np.stack(
+            [k[:n_common].astype(np.int64) for k in per_shot_keep], axis=0
+        )  # (nshots, n_common)
+        # Build deduped receivers: gg.receivers is already the deduped
+        # output (with dropped traces zeroed in the dropped slots but
+        # mask tells us which to keep). However ``flatnonzero(mask[s])``
+        # returns indices into the ORIGINAL receiver axis — we use those
+        # against ``gg.receivers`` (which has the same axis length, with
+        # mask[s][i] = True iff receiver i survived for shot s).
+        # Truncated keep gives a rectangular (nshots, n_common) index.
+        rec_out = np.zeros((mask.shape[0], n_common, gg.receivers.shape[-1]), dtype=np.int64)
+        for s in range(mask.shape[0]):
+            rec_out[s] = gg.receivers[s, truncated[s], :].astype(np.int64)
+        state["sources"] = gg.sources.astype(np.int64)
+        state["receivers"] = rec_out
+        state["per_shot_keep_idx"] = truncated.astype(np.int64)
+        # Maintain receiver_keep_idx for backward-compat (used to slice
+        # pristine obs when uniform); keep first-shot keep as a
+        # representative (obs masking path below uses per_shot_keep_idx
+        # when available).
+        state["receiver_keep_idx"] = truncated[0].copy()
+        state["nshots"] = int(state["sources"].shape[0])
+        if dist_info.is_root:
+            drop = int(mask.shape[1] - n_common)
+            print(f"[stage {stage_idx}] dedupe={dedup_method!r}: "
+                  f"per-shot rec count {counts.min()}–{counts.max()}, "
+                  f"truncated to common {n_common} (dropped {drop} per shot)")
+    # Record the dh at which the current geometry was snapped so the
+    # check above doesn't re-run on every stage entry.
+    state["_geom_applied_at_dh"] = float(new_dh)
+
+
+def _resample_stage_models(state: dict, required_names, old_dh, new_dh, native_dh,
+                               native_shape, water) -> None:
+    """Put the models on the stage grid ``state["shape"]`` at ``new_dh``: fresh
+    leaf tensors resampled from the previous stage's grid, or -- with a reparam
+    network -- its base velocity resampled from the pristine one and the
+    rendered vp."""
+    import torch
+
+    reparam_net = state.get("reparam_net")
+    if reparam_net is not None:
+        pristine_base = state["pristine_base_vp"]
+        new_base = _resample_to_grid(pristine_base, native_dh,
+                                     state["shape"], new_dh)
+        # Hand the network this stage's water mask, or update_base_velocity
+        # drops the old-shape pin and the water inverts freely from here
+        # on. In reset_each_stage mode there is no render pin: the block
+        # below re-bakes the base in the water instead.
+        water_mask = (state["water_mask"]
+                      if water is not None and water.pin else None)
+        reparam_net.update_base_velocity(new_base, water_mask=water_mask)
+        # update_base_velocity rebuilt the coordinates as i/n of the new
+        # shape; without this the learned field would stretch with the grid.
+        _set_physical_inr_frame(reparam_net, shape=state["shape"], dh=new_dh,
+                                frame_shape=native_shape, frame_dh=native_dh)
+        with torch.no_grad():
+            rendered = reparam_net().detach()
+        state["inv_by_name"]["vp"] = rendered
+        state["inv_in_order"] = [
+            rendered if n == "vp" else state["inv_by_name"][n]
+            for n in required_names
+        ]
+    else:
+        new_inv: list = []
+        new_by_name: dict = {}
+        for name in required_names:
+            old_t = state["inv_by_name"][name]
+            new_t = _resample_to_grid(old_t, old_dh, state["shape"],
+                                      new_dh).requires_grad_(True)
+            new_inv.append(new_t)
+            new_by_name[name] = new_t
+        state["inv_in_order"] = new_inv
+        state["inv_by_name"] = new_by_name
+
+
+def _reset_network_water(state: dict, _net, water, required_names, stage_idx,
+                             dist_info) -> None:
+    """``water.mode: reset_each_stage`` on a reparam network: re-bake its base
+    so the water renders ``water.velocity`` again, and store the new render."""
+    import torch
+
+    _n_wet = rebake_water_(_net, state["water_mask"], water.velocity)
+    with torch.no_grad():
+        _render_post = _net().detach()
+    state["inv_by_name"]["vp"] = _render_post
+    state["inv_in_order"] = [
+        _render_post if n == "vp" else state["inv_by_name"][n]
+        for n in required_names
+    ]
+    if getattr(dist_info, "is_root", True):
+        print(f"[stage {stage_idx}] water reset-each-stage: snapped "
+              f"{_n_wet} water cells to {water.velocity:.0f} m/s, "
+              f"free within stage", flush=True)
+
+
+def _rebuild_stage_wavelet(spec, stage, state: dict, new_dt, new_nt, stage_idx,
+                               dist_info) -> None:
+    """Build this stage's wavelet from the spec at ``(new_dt, new_nt)`` and,
+    with ``stage.bandpass.target='wavelet'``, band-pass it. Always from the
+    spec, so stages never compose their filters."""
+    import torch
+
+    wav_spec = stage.wavelet if stage.wavelet is not None else spec.wavelet
+    state["wavelet"] = _build_wavelet(
+        wav_spec, spec.time, override_dt=new_dt, override_nt=new_nt,
+    )
+
+    # ---- Optional wavelet bandpass (target='wavelet') ----------------------
+    # When ``stage.bandpass.target == 'wavelet'``, we band-pass the source
+    # wavelet ONCE at stage entry. Syn forward is then naturally band-limited
+    # without per-iteration filtering in the autograd path. fwi_workflow-dev
+    # filters syn (target='syn'); both yield equivalent gradients for a
+    # linear wave equation.
+    # The wavelet above is always freshly built from spec, so this filter is
+    # applied to the pristine broadband wavelet every time — never composed.
+    bp_spec = stage.bandpass
+    if bp_spec is not None and getattr(bp_spec, "target", "syn") == "wavelet":
+        # Bandpass the wavelet via scipy (non-autograd: wavelet is constant
+        # input to the solver). One-shot per stage, so cheap. Handle both
+        # numpy and torch wavelet objects (build_wavelet returns numpy for
+        # ricker, torch for from_npy).
+        wav_t = state["wavelet"]
+        is_torch = hasattr(wav_t, "detach")
+        if is_torch:
+            wav_np = wav_t.detach().cpu().numpy()
+            wav_dtype = wav_np.dtype
+            wav_device = wav_t.device
+        else:
+            wav_np = np.asarray(wav_t)
+            wav_dtype = wav_np.dtype
+            wav_device = None
+        wav_filt = _bandpass_cpu(
+            wav_np, lo=bp_spec.lo_hz, hi=bp_spec.hi_hz,
+            dt=new_dt, order=bp_spec.order,
+            axis=-1, padtype=bp_spec.padtype,
+        ).astype(wav_dtype, copy=False)
+        wav_filt = np.ascontiguousarray(wav_filt)
+        if is_torch:
+            state["wavelet"] = torch.from_numpy(wav_filt).to(wav_device)
+        else:
+            state["wavelet"] = wav_filt
+        if dist_info.is_root:
+            peak = float(np.abs(wav_filt).max())
+            print(f"[stage {stage_idx}] wavelet bandpass "
+                  f"{bp_spec.lo_hz}-{bp_spec.hi_hz} Hz applied (peak now {peak:.3f}) "
+                  f"-> syn will be naturally band-limited; syn filter SKIPPED")
+
+
+def _stage_obs_from_pristine(state: dict, new_dt, new_nt):
+    """This stage's obs as a contiguous float32 numpy array, derived from the
+    pristine obs: receiver mask -> time resample to ``new_dt`` -> trim / pad to
+    ``new_nt``."""
+    pristine_obs = state["pristine_obs_np"]
+    pristine_dt = state["pristine_dt"]
+    receiver_axis_pristine = state["pristine_obs_receiver_axis"]
+    time_axis_pristine = state["pristine_obs_time_axis"]
+
+    # Derive this stage's obs from the cached pristine obs, in three steps:
+    #   1) receiver mask (per-shot keep subset, or a uniform receiver_keep_idx)
+    #   2) time-resample pristine_dt -> new_dt (no-op when dt is unchanged)
+    #   3) trim/pad to new_nt
+    # Deterministic + identical on every rank, so each rank just recomputes it
+    # (the values match bit-for-bit). Returns a contiguous float32 copy that
+    # downstream is free to upload to device / bandpass / restack.
+    def _prep_obs_from_pristine():
+        _obs = pristine_obs
+        _keep_ps = state.get("per_shot_keep_idx")
+        if _keep_ps is not None:
+            # Per-shot dedupe: each shot keeps a different receiver subset.
+            # ``np.take`` keeps the receiver axis in place (axis -2 of the
+            # canonical 4-D ``(nshots, nt, nrec, nchan)``).
+            if _obs.ndim != 4:
+                raise NotImplementedError(
+                    f"per-shot keep on obs.ndim={_obs.ndim} not implemented "
+                    "(expected canonical 4-D (nshots, nt, nrec, nchan))"
+                )
+            _nshots, _nt_p, _nrec_p, _nchan = _obs.shape
+            _new = np.empty((_nshots, _nt_p, _keep_ps.shape[1], _nchan), dtype=_obs.dtype)
+            for s in range(_nshots):
+                _new[s] = np.take(_obs[s], _keep_ps[s], axis=1)
+            _obs = _new
+        else:
+            _keep = state.get("receiver_keep_idx")
+            if _keep is not None and _keep.size != _obs.shape[receiver_axis_pristine]:
+                _slicer = [slice(None)] * _obs.ndim
+                _slicer[receiver_axis_pristine] = _keep
+                _obs = _obs[tuple(_slicer)]
+        _obs = _resample_obs_time(_obs, pristine_dt, new_dt, time_axis=time_axis_pristine)
+        _obs = _trim_or_pad_time(_obs, new_nt, time_axis=time_axis_pristine)
+        return np.ascontiguousarray(_obs.astype(np.float32, copy=False))
+
+    obs_np = _prep_obs_from_pristine()
+    return obs_np
+
+
+def _install_stage_obs(state: dict, stage, obs_np, new_dt, dev, stage_idx,
+                           dist_info) -> None:
+    """Make ``obs_np`` the stage's ``state["obs"]``: free the previous stage's,
+    upload the new one to the device when it fits, and apply the stage
+    band-pass."""
+    import torch
+
+    time_axis_pristine = state["pristine_obs_time_axis"]
+    # The previous stage's obs is dead from here on (this stage's is rebuilt
+    # from pristine, and nothing reads state["obs"] before it is reassigned
+    # below). Drop it before the new one is uploaded, so the GPU never holds
+    # both, and hand its memory back so the headroom check below sees it.
+    _prev_obs = state.pop("obs", None)
+    if isinstance(_prev_obs, torch.Tensor) and _prev_obs.is_cuda:
+        del _prev_obs
+        torch.cuda.empty_cache()
+    else:
+        del _prev_obs
+
+    # Upload obs to the solver device. The per-iter loop does
+    # ``obs[chunk].to(dev)`` which becomes a free no-op once obs is on
+    # dev, and saves the repeated H2D copy every iteration.
+    obs_np = np.ascontiguousarray(obs_np.astype(np.float32, copy=False))
+    obs_t = torch.from_numpy(obs_np)
+    on_cuda = _is_cuda_dev(dev)
+    if on_cuda:
+        # Keep the full obs on GPU only when it fits with headroom. Large
+        # field-data obs at fine stages (tens of GB) OOMs the device and can
+        # exceed a V100's 32 GB; leave it on CPU and let the per-iter
+        # ``obs[chunk].to(dev)`` stream each chunk on demand. The 6 GiB
+        # headroom also covers the stage bandpass below, whose transient
+        # memory _bandpass_obs_by_shot_chunks bounds by its chunk size.
+        _free_b, _ = torch.cuda.mem_get_info(dev)
+        if obs_t.nbytes < _free_b - (6 << 30) and os.environ.get("SWEEP_OBS_FORCE_CPU") != "1":
+            obs_t = obs_t.to(dev, non_blocking=False)
+        elif getattr(dist_info, "is_root", True):
+            print(f"[stage {stage_idx}] obs {obs_t.nbytes / (1 << 30):.1f} GB "
+                  f"> GPU headroom (free {_free_b / (1 << 30):.1f} GB) — kept on "
+                  f"CPU, streaming per-chunk to device", flush=True)
+
+    # 4) bandpass (per-stage; uses the new dt, so it's correctly normalised)
+    #
+    # GPU path (default when obs is on CUDA): reuse the canonical FFT
+    # zero-phase Butterworth from sweepx.tasks.preproc — same implementation
+    # used by ``_run_fwi_plan_streaming``'s per-iter encoded supershot path.
+    # ~30× faster than scipy ``sosfiltfilt`` on Marmousi-scale obs
+    # (1 GB float32), drops stage-entry time from ~10 s to <0.5 s.
+    # CPU fallback: scipy ``sosfiltfilt`` with the configured padtype.
+    if stage.bandpass is not None:
+        if obs_t.is_cuda:   # obs may be CPU-resident for large field data (see upload above)
+            obs_t = _bandpass_obs_by_shot_chunks(
+                obs_t, lo=stage.bandpass.lo_hz, hi=stage.bandpass.hi_hz,
+                dt=new_dt, order=stage.bandpass.order,
+                time_axis=time_axis_pristine,
+            )
+            _flavor = "GPU FFT (sweepx.tasks.preproc.bandpass_torch)"
+        else:
+            obs_np2 = _bandpass_cpu(
+                obs_t.cpu().numpy(),
+                lo=stage.bandpass.lo_hz, hi=stage.bandpass.hi_hz,
+                dt=new_dt, order=stage.bandpass.order,
+                axis=time_axis_pristine,
+                padtype=stage.bandpass.padtype,
+            )
+            obs_t = torch.from_numpy(np.ascontiguousarray(
+                obs_np2.astype(np.float32, copy=False)
+            ))
+            _flavor = f"scipy sosfiltfilt (padtype={stage.bandpass.padtype or 'none'})"
+        if dist_info.is_root:
+            print(f"[stage {stage_idx}] bandpass {stage.bandpass.lo_hz}-{stage.bandpass.hi_hz} Hz "
+                  f"order={stage.bandpass.order} ({_flavor})")
+    state["obs"] = obs_t
+
+
+def _dedupe_stage_sources(state: dict, new_dh, stage_idx, dist_info) -> None:
+    """Merge the shots that snap to one source cell on this stage's grid: one
+    shot per cell, its obs the mean of the group's."""
+    import torch
+
+    src_arr = state["sources"]
+    keys = [(int(src_arr[s, 0]), int(src_arr[s, 1])) for s in range(src_arr.shape[0])]
+    groups: dict[tuple[int, int], list[int]] = {}
+    for i, k in enumerate(keys):
+        groups.setdefault(k, []).append(i)
+    if len(groups) < src_arr.shape[0]:
+        sorted_keys = sorted(groups.keys())
+        n_unique_src = len(sorted_keys)
+        new_sources = np.zeros((n_unique_src, 2), dtype=np.int64)
+        rec_curr = state["receivers"]
+        new_receivers = np.zeros((n_unique_src, rec_curr.shape[1], 2), dtype=np.int64)
+        obs_curr = state["obs"]  # tensor (n_pristine, n_common_rec, nt)
+        new_obs_shape = (n_unique_src, *obs_curr.shape[1:])
+        new_obs = torch.zeros(new_obs_shape, dtype=obs_curr.dtype)
+        group_sizes = []
+        for g, k in enumerate(sorted_keys):
+            indices = np.asarray(groups[k], dtype=np.int64)
+            group_sizes.append(int(indices.size))
+            # Representative: first shot in the group (deterministic)
+            new_sources[g] = src_arr[indices[0]]
+            new_receivers[g] = rec_curr[indices[0]]
+            # Stack obs: mean across the group's shots. obs_curr is
+            # already receiver-deduped, so all shots in the group share
+            # the same receiver layout (streamer geometry → constant
+            # relative offsets) and can be averaged element-wise.
+            if indices.size == 1:
+                new_obs[g] = obs_curr[int(indices[0])]
+            else:
+                new_obs[g] = obs_curr[indices.tolist()].mean(dim=0)
+        # Also dedupe per_shot_keep_idx if it's per-pristine-shot.
+        per_shot_keep = state.get("per_shot_keep_idx")
+        if per_shot_keep is not None:
+            state["per_shot_keep_idx"] = np.stack(
+                [per_shot_keep[groups[k][0]] for k in sorted_keys]
+            )
+        state["sources"] = new_sources
+        state["receivers"] = new_receivers
+        state["obs"] = new_obs
+        state["nshots"] = int(new_sources.shape[0])
+        if dist_info.is_root:
+            avg_grp = src_arr.shape[0] / n_unique_src
+            print(f"[stage {stage_idx}] source dedupe: "
+                  f"{src_arr.shape[0]} shots -> {n_unique_src} unique src cells "
+                  f"(avg group size {avg_grp:.1f}, max {max(group_sizes)})")
+    state["_source_dedup_at_dh"] = float(new_dh)
+
+
+def _stage_optimizer(spec, stage, state: dict, required_names, grid_changed,
+                         resumed, stage_idx, dist_info) -> None:
+    """The optimizer this stage steps: built when there is none, rebuilt on
+    ``optimizer_reset`` or when a grid model changed shape, otherwise carried
+    over; then the stage's lr scale on its initial lrs."""
+    force_reset = bool(getattr(stage, "optimizer_reset", False)) and not resumed
+    if "optimizer" not in state:
+        # Cold-init (e.g. resume-from path). Build appropriate optimizer.
+        if state.get("reparam_net") is not None:
+            state["optimizer"] = _build_reparam_optimizer(
+                spec.optimizer, state["reparam_net"].parameters(),
+                float(spec.reparam.lr),
+            )
+        else:
+            state["optimizer"] = _build_optimizer(
+                spec.optimizer, state["inv_by_name"], required_names,
+                model_bounds=spec.model_bounds,
+            )
+        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
+    elif force_reset:
+        if state.get("reparam_net") is not None:
+            state["optimizer"] = _build_reparam_optimizer(
+                spec.optimizer, state["reparam_net"].parameters(),
+                float(spec.reparam.lr),
+            )
+        else:
+            state["optimizer"] = _build_optimizer(
+                spec.optimizer, state["inv_by_name"], required_names,
+                model_bounds=spec.model_bounds,
+            )
+        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
+        if dist_info.is_root:
+            print(f"[stage {stage_idx}] optimizer_reset=True — Adam moments dropped")
+    elif grid_changed and state.get("reparam_net") is None:
+        state["optimizer"] = _build_optimizer(
+            spec.optimizer, state["inv_by_name"], required_names,
+            model_bounds=spec.model_bounds,
+        )
+        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
+
+    # ``lr_scale`` scales the optimizer's per-group initial lr; for the
+    # reparam path the optimizer holds network params at ``spec.reparam.lr``,
+    # so ``inr_lr_scale`` multiplies on top of that, on every group the
+    # network has (grown hash levels included). Without reparam FWISpec
+    # rejects a set ``inr_lr_scale``: there is no network to scale.
+    if state.get("reparam_net") is not None:
+        effective_scale = float(stage.lr_scale) * float(
+            getattr(stage, "inr_lr_scale", 1.0)
+        )
+    else:
+        effective_scale = float(stage.lr_scale)
+    _apply_stage_lr_scale(state["optimizer"], state["initial_lrs"], effective_scale)
+
+
 def _prepare_stage(
     *, spec, stage, state: dict, equation_cls, required_names: list[str],
     dev, dist_info, stage_idx: int, resumed: bool = False,
@@ -296,83 +724,8 @@ def _prepare_stage(
         or state.get("dedupe_grid_snap", False)
     )
     if need_geom_resnap:
-        from sweepx.io.geometry import PhysicalGeometry
-        pg: PhysicalGeometry = state["pristine_physical_geom"]
-        dedupe_flag = state.get("dedupe_grid_snap", True)
-        dedup_method = state.get("dedup_method", "nearest")
-        gg, mask = pg.to_grid(
-            dh=(float(new_dh),) * pg.ndim,
-            dedupe=dedupe_flag,
-            dedup_method=dedup_method,
-        )
-        if not on_native_grid:
-            # A finer stage can round a position the native grid holds (within
-            # half a native cell of its edge) one cell past the stage edge,
-            # where the solver would record the absorbing layer. Put those on
-            # the edge node: no further than the native snap already moved them.
-            gg_n, _ = pg.to_grid(dh=(native_dh,) * pg.ndim, dedupe=False)
-            gg.sources, n_src_mv = _snap_covered(
-                gg.sources, gg_n.sources, stage_shape, native_shape)
-            gg.receivers, n_rec_mv = _snap_covered(
-                gg.receivers, gg_n.receivers, stage_shape, native_shape)
-            if (n_src_mv or n_rec_mv) and dist_info.is_root:
-                print(f"[stage {stage_idx}] moved {n_src_mv} source(s) and "
-                      f"{n_rec_mv} receiver(s) within half a native cell of the "
-                      f"model edge onto the stage grid's edge node")
-        uniform = bool(np.all(mask == mask[0:1]))
-        if not dedupe_flag or uniform:
-            # Fast path: keep all (dedupe=false) or uniform mask across shots.
-            keep_idx = np.flatnonzero(mask[0])
-            state["sources"] = gg.sources.astype(np.int64)
-            state["receivers"] = gg.receivers[:, keep_idx, :].astype(np.int64)
-            state["receiver_keep_idx"] = keep_idx
-            state["per_shot_keep_idx"] = None
-            state["nshots"] = int(state["sources"].shape[0])
-        else:
-            # Non-uniform mask path: streamer-style acquisition where the
-            # source position shifts per shot, so each shot's dedupe pattern
-            # differs. Build per-shot ``keep_idx`` arrays, then TRUNCATE to
-            # the minimum keep count across shots so the resulting tensors
-            # stay rectangular (no ragged). For each shot, ``keep_idx`` is
-            # already in receiver-index order from ``flatnonzero``; truncate
-            # via ``[:n_common]`` preserves spatial order.
-            per_shot_keep: list[np.ndarray] = [np.flatnonzero(mask[s]) for s in range(mask.shape[0])]
-            counts = np.asarray([k.size for k in per_shot_keep])
-            n_common = int(counts.min())
-            if n_common <= 0:
-                raise ValueError(
-                    f"[stage {stage_idx}] dedupe removed all receivers in at least one shot"
-                )
-            truncated = np.stack(
-                [k[:n_common].astype(np.int64) for k in per_shot_keep], axis=0
-            )  # (nshots, n_common)
-            # Build deduped receivers: gg.receivers is already the deduped
-            # output (with dropped traces zeroed in the dropped slots but
-            # mask tells us which to keep). However ``flatnonzero(mask[s])``
-            # returns indices into the ORIGINAL receiver axis — we use those
-            # against ``gg.receivers`` (which has the same axis length, with
-            # mask[s][i] = True iff receiver i survived for shot s).
-            # Truncated keep gives a rectangular (nshots, n_common) index.
-            rec_out = np.zeros((mask.shape[0], n_common, gg.receivers.shape[-1]), dtype=np.int64)
-            for s in range(mask.shape[0]):
-                rec_out[s] = gg.receivers[s, truncated[s], :].astype(np.int64)
-            state["sources"] = gg.sources.astype(np.int64)
-            state["receivers"] = rec_out
-            state["per_shot_keep_idx"] = truncated.astype(np.int64)
-            # Maintain receiver_keep_idx for backward-compat (used to slice
-            # pristine obs when uniform); keep first-shot keep as a
-            # representative (obs masking path below uses per_shot_keep_idx
-            # when available).
-            state["receiver_keep_idx"] = truncated[0].copy()
-            state["nshots"] = int(state["sources"].shape[0])
-            if dist_info.is_root:
-                drop = int(mask.shape[1] - n_common)
-                print(f"[stage {stage_idx}] dedupe={dedup_method!r}: "
-                      f"per-shot rec count {counts.min()}–{counts.max()}, "
-                      f"truncated to common {n_common} (dropped {drop} per shot)")
-        # Record the dh at which the current geometry was snapped so the
-        # check above doesn't re-run on every stage entry.
-        state["_geom_applied_at_dh"] = float(new_dh)
+        _resnap_stage_geometry(state, new_dh, native_dh, native_shape, stage_shape,
+                               on_native_grid, stage_idx, dist_info)
 
     # ---- Stage grid shape (spans the native extent at new_dh) --------------
     old_dh = float(state["dh"])
@@ -401,40 +754,8 @@ def _prepare_stage(
     #    (its state on the network's params is independent of grid shape and
     #    is the entire point of the network-as-vp parameterization).
     if grid_changed:
-        reparam_net = state.get("reparam_net")
-        if reparam_net is not None:
-            pristine_base = state["pristine_base_vp"]
-            new_base = _resample_to_grid(pristine_base, native_dh,
-                                         state["shape"], new_dh)
-            # Hand the network this stage's water mask, or update_base_velocity
-            # drops the old-shape pin and the water inverts freely from here
-            # on. In reset_each_stage mode there is no render pin: the block
-            # below re-bakes the base in the water instead.
-            water_mask = (state["water_mask"]
-                          if water is not None and water.pin else None)
-            reparam_net.update_base_velocity(new_base, water_mask=water_mask)
-            # update_base_velocity rebuilt the coordinates as i/n of the new
-            # shape; without this the learned field would stretch with the grid.
-            _set_physical_inr_frame(reparam_net, shape=state["shape"], dh=new_dh,
-                                    frame_shape=native_shape, frame_dh=native_dh)
-            with torch.no_grad():
-                rendered = reparam_net().detach()
-            state["inv_by_name"]["vp"] = rendered
-            state["inv_in_order"] = [
-                rendered if n == "vp" else state["inv_by_name"][n]
-                for n in required_names
-            ]
-        else:
-            new_inv: list = []
-            new_by_name: dict = {}
-            for name in required_names:
-                old_t = state["inv_by_name"][name]
-                new_t = _resample_to_grid(old_t, old_dh, state["shape"],
-                                          new_dh).requires_grad_(True)
-                new_inv.append(new_t)
-                new_by_name[name] = new_t
-            state["inv_in_order"] = new_inv
-            state["inv_by_name"] = new_by_name
+        _resample_stage_models(state, required_names, old_dh, new_dh, native_dh,
+                               native_shape, water)
 
     # ---- Water on a grid model: stamped at every stage entry ---------------
     # Both modes start the stage at water.velocity; `pin` then holds it (the
@@ -457,18 +778,8 @@ def _prepare_stage(
     # and the block above is skipped). Deterministic → DDP-consistent.
     _net = state.get("reparam_net")
     if _net is not None and water is not None and not water.pin and not resumed:
-        _n_wet = rebake_water_(_net, state["water_mask"], water.velocity)
-        with torch.no_grad():
-            _render_post = _net().detach()
-        state["inv_by_name"]["vp"] = _render_post
-        state["inv_in_order"] = [
-            _render_post if n == "vp" else state["inv_by_name"][n]
-            for n in required_names
-        ]
-        if getattr(dist_info, "is_root", True):
-            print(f"[stage {stage_idx}] water reset-each-stage: snapped "
-                  f"{_n_wet} water cells to {water.velocity:.0f} m/s, "
-                  f"free within stage", flush=True)
+        _reset_network_water(state, _net, water, required_names, stage_idx,
+                             dist_info)
 
     # ---- Rebuild solver ----------------------------------------------------
     if grid_changed or time_changed or solver_stale or "solver" not in state:
@@ -493,160 +804,16 @@ def _prepare_stage(
     # wavelet, and uses the default ``target='syn'`` would silently inherit the
     # earlier stage's narrow-band source while its obs is re-derived from
     # pristine at the new band — leaving syn and obs on different bands.
-    wav_spec = stage.wavelet if stage.wavelet is not None else spec.wavelet
-    state["wavelet"] = _build_wavelet(
-        wav_spec, spec.time, override_dt=new_dt, override_nt=new_nt,
-    )
-
-    # ---- Optional wavelet bandpass (target='wavelet') ----------------------
-    # When ``stage.bandpass.target == 'wavelet'``, we band-pass the source
-    # wavelet ONCE at stage entry. Syn forward is then naturally band-limited
-    # without per-iteration filtering in the autograd path. fwi_workflow-dev
-    # filters syn (target='syn'); both yield equivalent gradients for a
-    # linear wave equation.
-    # The wavelet above is always freshly built from spec, so this filter is
-    # applied to the pristine broadband wavelet every time — never composed.
-    bp_spec = stage.bandpass
-    if bp_spec is not None and getattr(bp_spec, "target", "syn") == "wavelet":
-        # Bandpass the wavelet via scipy (non-autograd: wavelet is constant
-        # input to the solver). One-shot per stage, so cheap. Handle both
-        # numpy and torch wavelet objects (build_wavelet returns numpy for
-        # ricker, torch for from_npy).
-        wav_t = state["wavelet"]
-        is_torch = hasattr(wav_t, "detach")
-        if is_torch:
-            wav_np = wav_t.detach().cpu().numpy()
-            wav_dtype = wav_np.dtype
-            wav_device = wav_t.device
-        else:
-            wav_np = np.asarray(wav_t)
-            wav_dtype = wav_np.dtype
-            wav_device = None
-        wav_filt = _bandpass_cpu(
-            wav_np, lo=bp_spec.lo_hz, hi=bp_spec.hi_hz,
-            dt=new_dt, order=bp_spec.order,
-            axis=-1, padtype=bp_spec.padtype,
-        ).astype(wav_dtype, copy=False)
-        wav_filt = np.ascontiguousarray(wav_filt)
-        if is_torch:
-            state["wavelet"] = torch.from_numpy(wav_filt).to(wav_device)
-        else:
-            state["wavelet"] = wav_filt
-        if dist_info.is_root:
-            peak = float(np.abs(wav_filt).max())
-            print(f"[stage {stage_idx}] wavelet bandpass "
-                  f"{bp_spec.lo_hz}-{bp_spec.hi_hz} Hz applied (peak now {peak:.3f}) "
-                  f"-> syn will be naturally band-limited; syn filter SKIPPED")
+    _rebuild_stage_wavelet(spec, stage, state, new_dt, new_nt, stage_idx,
+                           dist_info)
 
     # ---- Obs rebuild from pristine -----------------------------------------
     # Apply: receiver-mask -> time resample -> trim/pad -> optional bandpass.
     # Pristine obs is the snapshot at the END of step 5/5b (post-data_plan),
     # before any stage modification.
-    pristine_obs = state["pristine_obs_np"]
-    pristine_dt = state["pristine_dt"]
-    receiver_axis_pristine = state["pristine_obs_receiver_axis"]
-    time_axis_pristine = state["pristine_obs_time_axis"]
+    obs_np = _stage_obs_from_pristine(state, new_dt, new_nt)
 
-    # Derive this stage's obs from the cached pristine obs, in three steps:
-    #   1) receiver mask (per-shot keep subset, or a uniform receiver_keep_idx)
-    #   2) time-resample pristine_dt -> new_dt (no-op when dt is unchanged)
-    #   3) trim/pad to new_nt
-    # Deterministic + identical on every rank, so each rank just recomputes it
-    # (the values match bit-for-bit). Returns a contiguous float32 copy that
-    # downstream is free to upload to device / bandpass / restack.
-    def _prep_obs_from_pristine():
-        _obs = pristine_obs
-        _keep_ps = state.get("per_shot_keep_idx")
-        if _keep_ps is not None:
-            # Per-shot dedupe: each shot keeps a different receiver subset.
-            # ``np.take`` keeps the receiver axis in place (axis -2 of the
-            # canonical 4-D ``(nshots, nt, nrec, nchan)``).
-            if _obs.ndim != 4:
-                raise NotImplementedError(
-                    f"per-shot keep on obs.ndim={_obs.ndim} not implemented "
-                    "(expected canonical 4-D (nshots, nt, nrec, nchan))"
-                )
-            _nshots, _nt_p, _nrec_p, _nchan = _obs.shape
-            _new = np.empty((_nshots, _nt_p, _keep_ps.shape[1], _nchan), dtype=_obs.dtype)
-            for s in range(_nshots):
-                _new[s] = np.take(_obs[s], _keep_ps[s], axis=1)
-            _obs = _new
-        else:
-            _keep = state.get("receiver_keep_idx")
-            if _keep is not None and _keep.size != _obs.shape[receiver_axis_pristine]:
-                _slicer = [slice(None)] * _obs.ndim
-                _slicer[receiver_axis_pristine] = _keep
-                _obs = _obs[tuple(_slicer)]
-        _obs = _resample_obs_time(_obs, pristine_dt, new_dt, time_axis=time_axis_pristine)
-        _obs = _trim_or_pad_time(_obs, new_nt, time_axis=time_axis_pristine)
-        return np.ascontiguousarray(_obs.astype(np.float32, copy=False))
-
-    obs_np = _prep_obs_from_pristine()
-
-    # The previous stage's obs is dead from here on (this stage's is rebuilt
-    # from pristine, and nothing reads state["obs"] before it is reassigned
-    # below). Drop it before the new one is uploaded, so the GPU never holds
-    # both, and hand its memory back so the headroom check below sees it.
-    _prev_obs = state.pop("obs", None)
-    if isinstance(_prev_obs, torch.Tensor) and _prev_obs.is_cuda:
-        del _prev_obs
-        torch.cuda.empty_cache()
-    else:
-        del _prev_obs
-
-    # Upload obs to the solver device. The per-iter loop does
-    # ``obs[chunk].to(dev)`` which becomes a free no-op once obs is on
-    # dev, and saves the repeated H2D copy every iteration.
-    obs_np = np.ascontiguousarray(obs_np.astype(np.float32, copy=False))
-    obs_t = torch.from_numpy(obs_np)
-    on_cuda = _is_cuda_dev(dev)
-    if on_cuda:
-        # Keep the full obs on GPU only when it fits with headroom. Large
-        # field-data obs at fine stages (tens of GB) OOMs the device and can
-        # exceed a V100's 32 GB; leave it on CPU and let the per-iter
-        # ``obs[chunk].to(dev)`` stream each chunk on demand. The 6 GiB
-        # headroom also covers the stage bandpass below, whose transient
-        # memory _bandpass_obs_by_shot_chunks bounds by its chunk size.
-        _free_b, _ = torch.cuda.mem_get_info(dev)
-        if obs_t.nbytes < _free_b - (6 << 30) and os.environ.get("SWEEP_OBS_FORCE_CPU") != "1":
-            obs_t = obs_t.to(dev, non_blocking=False)
-        elif getattr(dist_info, "is_root", True):
-            print(f"[stage {stage_idx}] obs {obs_t.nbytes / (1 << 30):.1f} GB "
-                  f"> GPU headroom (free {_free_b / (1 << 30):.1f} GB) — kept on "
-                  f"CPU, streaming per-chunk to device", flush=True)
-
-    # 4) bandpass (per-stage; uses the new dt, so it's correctly normalised)
-    #
-    # GPU path (default when obs is on CUDA): reuse the canonical FFT
-    # zero-phase Butterworth from sweepx.tasks.preproc — same implementation
-    # used by ``_run_fwi_plan_streaming``'s per-iter encoded supershot path.
-    # ~30× faster than scipy ``sosfiltfilt`` on Marmousi-scale obs
-    # (1 GB float32), drops stage-entry time from ~10 s to <0.5 s.
-    # CPU fallback: scipy ``sosfiltfilt`` with the configured padtype.
-    if stage.bandpass is not None:
-        if obs_t.is_cuda:   # obs may be CPU-resident for large field data (see upload above)
-            obs_t = _bandpass_obs_by_shot_chunks(
-                obs_t, lo=stage.bandpass.lo_hz, hi=stage.bandpass.hi_hz,
-                dt=new_dt, order=stage.bandpass.order,
-                time_axis=time_axis_pristine,
-            )
-            _flavor = "GPU FFT (sweepx.tasks.preproc.bandpass_torch)"
-        else:
-            obs_np2 = _bandpass_cpu(
-                obs_t.cpu().numpy(),
-                lo=stage.bandpass.lo_hz, hi=stage.bandpass.hi_hz,
-                dt=new_dt, order=stage.bandpass.order,
-                axis=time_axis_pristine,
-                padtype=stage.bandpass.padtype,
-            )
-            obs_t = torch.from_numpy(np.ascontiguousarray(
-                obs_np2.astype(np.float32, copy=False)
-            ))
-            _flavor = f"scipy sosfiltfilt (padtype={stage.bandpass.padtype or 'none'})"
-        if dist_info.is_root:
-            print(f"[stage {stage_idx}] bandpass {stage.bandpass.lo_hz}-{stage.bandpass.hi_hz} Hz "
-                  f"order={stage.bandpass.order} ({_flavor})")
-    state["obs"] = obs_t
+    _install_stage_obs(state, stage, obs_np, new_dt, dev, stage_idx, dist_info)
 
     # ---- Source dedupe + obs stacking --------------------------------------
     # At coarse dh, the source spacing (typically 25 m for Viking-class
@@ -660,51 +827,7 @@ def _prepare_stage(
     # Per-stage (cheap: rerun from pristine each stage), so finer stages
     # automatically recover all shots if their source spacing >= dh.
     if state.get("dedupe_grid_snap", False):  # re-run every stage (matches the always-re-snapped geometry + re-derived obs)
-        src_arr = state["sources"]
-        keys = [(int(src_arr[s, 0]), int(src_arr[s, 1])) for s in range(src_arr.shape[0])]
-        groups: dict[tuple[int, int], list[int]] = {}
-        for i, k in enumerate(keys):
-            groups.setdefault(k, []).append(i)
-        if len(groups) < src_arr.shape[0]:
-            sorted_keys = sorted(groups.keys())
-            n_unique_src = len(sorted_keys)
-            new_sources = np.zeros((n_unique_src, 2), dtype=np.int64)
-            rec_curr = state["receivers"]
-            new_receivers = np.zeros((n_unique_src, rec_curr.shape[1], 2), dtype=np.int64)
-            obs_curr = state["obs"]  # tensor (n_pristine, n_common_rec, nt)
-            new_obs_shape = (n_unique_src, *obs_curr.shape[1:])
-            new_obs = torch.zeros(new_obs_shape, dtype=obs_curr.dtype)
-            group_sizes = []
-            for g, k in enumerate(sorted_keys):
-                indices = np.asarray(groups[k], dtype=np.int64)
-                group_sizes.append(int(indices.size))
-                # Representative: first shot in the group (deterministic)
-                new_sources[g] = src_arr[indices[0]]
-                new_receivers[g] = rec_curr[indices[0]]
-                # Stack obs: mean across the group's shots. obs_curr is
-                # already receiver-deduped, so all shots in the group share
-                # the same receiver layout (streamer geometry → constant
-                # relative offsets) and can be averaged element-wise.
-                if indices.size == 1:
-                    new_obs[g] = obs_curr[int(indices[0])]
-                else:
-                    new_obs[g] = obs_curr[indices.tolist()].mean(dim=0)
-            # Also dedupe per_shot_keep_idx if it's per-pristine-shot.
-            per_shot_keep = state.get("per_shot_keep_idx")
-            if per_shot_keep is not None:
-                state["per_shot_keep_idx"] = np.stack(
-                    [per_shot_keep[groups[k][0]] for k in sorted_keys]
-                )
-            state["sources"] = new_sources
-            state["receivers"] = new_receivers
-            state["obs"] = new_obs
-            state["nshots"] = int(new_sources.shape[0])
-            if dist_info.is_root:
-                avg_grp = src_arr.shape[0] / n_unique_src
-                print(f"[stage {stage_idx}] source dedupe: "
-                      f"{src_arr.shape[0]} shots -> {n_unique_src} unique src cells "
-                      f"(avg group size {avg_grp:.1f}, max {max(group_sizes)})")
-        state["_source_dedup_at_dh"] = float(new_dh)
+        _dedupe_stage_sources(state, new_dh, stage_idx, dist_info)
 
     # ---- Re-init optimizer (Adam state is shape-bound) ---------------------
     # Reparam mode: optimizer state is on network params (shape-invariant),
@@ -714,53 +837,8 @@ def _prepare_stage(
     # even in reparam mode (e.g. when switching regimes drastically and
     # the old momentum has gone stale). Only on entering the stage: a run
     # resumed inside it continues with the checkpointed moments.
-    force_reset = bool(getattr(stage, "optimizer_reset", False)) and not resumed
-    if "optimizer" not in state:
-        # Cold-init (e.g. resume-from path). Build appropriate optimizer.
-        if state.get("reparam_net") is not None:
-            state["optimizer"] = _build_reparam_optimizer(
-                spec.optimizer, state["reparam_net"].parameters(),
-                float(spec.reparam.lr),
-            )
-        else:
-            state["optimizer"] = _build_optimizer(
-                spec.optimizer, state["inv_by_name"], required_names,
-                model_bounds=spec.model_bounds,
-            )
-        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
-    elif force_reset:
-        if state.get("reparam_net") is not None:
-            state["optimizer"] = _build_reparam_optimizer(
-                spec.optimizer, state["reparam_net"].parameters(),
-                float(spec.reparam.lr),
-            )
-        else:
-            state["optimizer"] = _build_optimizer(
-                spec.optimizer, state["inv_by_name"], required_names,
-                model_bounds=spec.model_bounds,
-            )
-        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
-        if dist_info.is_root:
-            print(f"[stage {stage_idx}] optimizer_reset=True — Adam moments dropped")
-    elif grid_changed and state.get("reparam_net") is None:
-        state["optimizer"] = _build_optimizer(
-            spec.optimizer, state["inv_by_name"], required_names,
-            model_bounds=spec.model_bounds,
-        )
-        state["initial_lrs"] = _remember_initial_lrs(state["optimizer"])
-
-    # ``lr_scale`` scales the optimizer's per-group initial lr; for the
-    # reparam path the optimizer holds network params at ``spec.reparam.lr``,
-    # so ``inr_lr_scale`` multiplies on top of that, on every group the
-    # network has (grown hash levels included). Without reparam FWISpec
-    # rejects a set ``inr_lr_scale``: there is no network to scale.
-    if state.get("reparam_net") is not None:
-        effective_scale = float(stage.lr_scale) * float(
-            getattr(stage, "inr_lr_scale", 1.0)
-        )
-    else:
-        effective_scale = float(stage.lr_scale)
-    _apply_stage_lr_scale(state["optimizer"], state["initial_lrs"], effective_scale)
+    _stage_optimizer(spec, stage, state, required_names, grid_changed, resumed,
+                     stage_idx, dist_info)
 
     # ---- Batch size override ----------------------------------------------
     state["batchsize"] = (
