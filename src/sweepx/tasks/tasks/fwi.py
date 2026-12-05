@@ -868,7 +868,7 @@ def _pristine_obs_snapshot(obs, dist_info):
     # Multi-rank memory share: when the runner is torchrun-launched
     # (world_size > 1), every rank otherwise holds its own ~per-shot
     # × per-trace × nt float32 copy of pristine_obs_np (no slicing
-    # at this point). For Viking-scale 2-D obs this is ~2 GB/rank ×
+    # at this point). For a long 2-D streamer line this is ~2 GB/rank ×
     # 8 ranks = 16 GB JUST for the pristine snapshot, plus transient
     # bandpass/resample doubles during stage transitions, easily
     # OOMs at finer stages. Mitigate by writing the snapshot once
