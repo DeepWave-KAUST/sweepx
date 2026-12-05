@@ -23,10 +23,6 @@ from sweepx.tasks._helpers.data_loading import (
     _load_segy_index_payload,
     _load_segy_single_file_payload,
 )
-from sweepx.tasks._helpers.dd import (
-    _compute_local_window,
-    _rebase_geometry_to_window,
-)
 from sweepx.tasks._helpers.geometry import (
     _build_geometry_2d,
     _segy_geometry_to_grid_indices,
@@ -89,8 +85,10 @@ from sweepx.tasks._helpers.reparam import (
 )
 from sweepx.tasks._helpers.solver_build import (
     _build_solver,
-    _cfl_check,
+    _cfl_precheck,
+    _local_window_solver,
     _resolve_modeling_inputs,
+    _solver_time_axis,
 )
 from sweepx.tasks._helpers.stage_grid import _stage_grid_shape
 from sweepx.tasks._helpers.stages import (
@@ -237,11 +235,6 @@ def _check_grad_smooth(spec, shape, names) -> None:
                     "or drop them.")
 
 
-# Local-window solvers kept per window shape (least recently used out first):
-# each c-backend solver pins GPU memory for its wavefield + PML buffers.
-_LOCAL_SOLVER_CACHE_CAP = 4
-
-
 @dataclass
 class _StepInputs:
     """What one optimizer step of the conventional FWI path works on: the
@@ -352,57 +345,6 @@ def _enable_backward_illumination(spec, solver) -> None:
             pass
 
 
-def _local_window_solver(c: _StepInputs, chunk_src, chunk_rec):
-    """The local model window of one shot chunk.
-
-    Returns ``(window, model_slice, local_solver, local_src, local_rec)``: the
-    window bounds -- ``(z0, z1, x0, x1)`` or ``(z0, z1, y0, y1, x0, x1)`` --
-    the slice that cuts it out of a full-grid model, a solver of the window's
-    shape (cached per shape) and the chunk's geometry in window indices.
-    """
-    import torch
-
-    ctx = c.local_window_ctx
-    win_spec = ctx["spec"]
-    full_shape = ctx["shape"]
-    dh = ctx["dh"]
-    window = _compute_local_window(
-        chunk_src, chunk_rec, full_shape, dh, win_spec,
-    )
-    if len(window) == 4:
-        z0, z1, x0, x1 = window
-        local_shape = (z1 - z0, x1 - x0)
-        rebase_kwargs = {"z0": z0, "x0": x0}
-        model_slice = (slice(z0, z1), slice(x0, x1))
-    else:
-        z0, z1, y0, y1, x0, x1 = window
-        local_shape = (z1 - z0, y1 - y0, x1 - x0)
-        rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-        model_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-    cache = ctx["solver_cache"]
-    cache_key = local_shape
-    if cache_key not in cache:
-        # Bound the cache so randomly varying windows don't accumulate
-        # solvers indefinitely. Evict the least-recently-used entry when
-        # over the cap.
-        if len(cache) >= _LOCAL_SOLVER_CACHE_CAP:
-            # dict insertion-ordered: drop the oldest entry.
-            oldest = next(iter(cache))
-            del cache[oldest]
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        cache[cache_key] = _build_solver(
-            c.spec.physics, c.spec.backend, local_shape,
-            dh, ctx["dt"], ctx["nt"], c.dev,
-        )
-    else:
-        # Move-to-end so this entry is "most recently used".
-        cache[cache_key] = cache.pop(cache_key)
-    local_solver = cache[cache_key]
-    local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
-    return window, model_slice, local_solver, local_src, local_rec
-
-
 def _models_with_vp(inv_by_name: dict, vp) -> list:
     """The solver's model list with ``vp`` in place of the stored vp."""
     return [
@@ -429,7 +371,8 @@ def _chunk_inputs(c: _StepInputs, chunk_idx):
         return (_models_with_vp(c.inv_by_name, c.reparam_net()),
                 c.solver, chunk_src, chunk_rec)
     window, vp_slice, local_solver, local_src, local_rec = _local_window_solver(
-        c, chunk_src, chunk_rec)
+        c.local_window_ctx, chunk_src, chunk_rec, c.spec.physics,
+        c.spec.backend, c.dev)
     # Build the model list. Only vp is currently supported as
     # the windowed model; non-vp models pass through unmodified.
     if c.reparam_net is not None:
@@ -461,7 +404,8 @@ def _two_pass_chunk_inputs(c: _StepInputs, chunk_idx, leaf):
         _enable_backward_illumination(c.spec, c.solver)
         return models, c.solver, chunk_src, chunk_rec
     _, leaf_slice, local_solver, local_src, local_rec = _local_window_solver(
-        c, chunk_src, chunk_rec)
+        c.local_window_ctx, chunk_src, chunk_rec, c.spec.physics,
+        c.spec.backend, c.dev)
     # View into leaf — gradient scatters back to leaf.grad on backward.
     models = [leaf[leaf_slice].contiguous()]
     _enable_backward_illumination(c.spec, local_solver)
@@ -519,40 +463,6 @@ def _report_two_pass(prof) -> None:
     print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
           f"loss={_loss*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
           f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
-
-
-def _solver_time_axis(spec, dist_info):
-    """``(dt, nt)`` the solver runs at: ``time.dt`` / ``time.nt``, or
-    ``data_plan.dt_target_s`` over the same total time when the obs is
-    resampled to it."""
-    effective_dt = float(spec.time.dt)
-    effective_nt = int(spec.time.nt)
-    if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
-        target_dt = float(spec.data_plan.dt_target_s)
-        if abs(target_dt - effective_dt) > 1e-12:
-            new_nt = int(round(effective_dt * effective_nt / target_dt))
-            if dist_info.is_root:
-                print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
-                      f"solver: dt {effective_dt} -> {target_dt}, nt "
-                      f"{effective_nt} -> {new_nt}")
-            effective_dt = target_dt
-            effective_nt = new_nt
-    return effective_dt, effective_nt
-
-
-def _cfl_precheck(spec, init_models, effective_dt, dist_info) -> None:
-    """CFL check on the first starting model's vmax."""
-    # CFL pre-check from the init_model vmax (cheap mmap peek).
-    try:
-        ref = init_models[0]
-        if ref.constant is not None:
-            vmax_estimate = float(ref.constant)
-        else:
-            vmax_estimate = float(_model_array(ref, mmap=True).max())
-        if vmax_estimate > 0 and dist_info.is_root:
-            _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
-    except FileNotFoundError:
-        pass
 
 
 def _materialized_plan_dataset(spec, init_models, effective_dt, effective_nt,
@@ -1175,7 +1085,8 @@ class FWIRunnerMixin:
         # seconds (no-op for every other loss kind).
         set_loss_dt(effective_dt)
 
-        _cfl_precheck(spec, init_models, effective_dt, dist_info)
+        # CFL pre-check from the init_model vmax.
+        _cfl_precheck(init_models[0], float(spec.grid.dh), effective_dt, dist_info)
 
         solver = _build_solver(
             spec.physics, spec.backend, shape, spec.grid.dh, effective_dt, effective_nt, dev

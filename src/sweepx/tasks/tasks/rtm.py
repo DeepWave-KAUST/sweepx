@@ -3,10 +3,6 @@ from pathlib import Path
 from sweepx.tasks.preproc.filter import bandpass as _bandpass_cpu
 import numpy as np
 from sweepx.tasks.schemas import RTMSpec
-from sweepx.tasks._helpers.dd import (
-    _compute_local_window,
-    _rebase_geometry_to_window,
-)
 from sweepx.tasks._helpers.geometry import _build_geometry_2d
 from sweepx.tasks._helpers.loss import _compute_loss
 from sweepx.tasks._helpers.model import (
@@ -21,7 +17,9 @@ from sweepx.tasks._helpers.plotting import (
 )
 from sweepx.tasks._helpers.solver_build import (
     _build_solver,
-    _cfl_check,
+    _cfl_precheck,
+    _local_window_solver,
+    _solver_time_axis,
     _validate_single_model,
 )
 from sweepx.tasks._helpers.stages import (
@@ -67,18 +65,8 @@ class RTMRunnerMixin:
         # ---- 1) Shape, solver, wavelet, geometry, obs ------------------------
         # Mirror _run_fwi's data_plan.dt_target_s sync: when obs is resampled
         # via data_plan, the solver runs at the matching dt so syn/obs align.
-        effective_dt = float(spec.time.dt)
-        effective_nt = int(spec.time.nt)
-        if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
-            target_dt = float(spec.data_plan.dt_target_s)
-            if abs(target_dt - effective_dt) > 1e-12:
-                new_nt = int(round(effective_dt * effective_nt / target_dt))
-                if dist_info.is_root:
-                    print(f"[rtm] data_plan.dt_target_s={target_dt}s -> auto-sync "
-                          f"solver: dt {effective_dt} -> {target_dt}, nt "
-                          f"{effective_nt} -> {new_nt}")
-                effective_dt = target_dt
-                effective_nt = new_nt
+        effective_dt, effective_nt = _solver_time_axis(
+            spec, dist_info, tag="rtm", arrow="->")
 
         vm_ref = spec.velocity_model
         if vm_ref.constant is not None:
@@ -99,15 +87,7 @@ class RTMRunnerMixin:
         else:
             shape = vm_shape
 
-        try:
-            if vm_ref.constant is not None:
-                vmax_estimate = float(vm_ref.constant)
-            else:
-                vmax_estimate = float(_model_array(vm_ref, mmap=True).max())
-            if vmax_estimate > 0 and dist_info.is_root:
-                _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
-        except FileNotFoundError:
-            pass
+        _cfl_precheck(vm_ref, float(spec.grid.dh), effective_dt, dist_info)
 
         solver = _build_solver(
             spec.physics, spec.backend, shape, spec.grid.dh,
@@ -797,41 +777,15 @@ class RTMRunnerMixin:
             chunk_rec = receivers[batch_indices]
             chunk_vp_base = vp_base
         else:
-            win_spec = local_window_ctx["spec"]
-            dh = local_window_ctx["dh"]
-            window = _compute_local_window(
-                sources[batch_indices], receivers[batch_indices],
-                full_shape, dh, win_spec,
+            window, vp_slice, chunk_solver, chunk_src, chunk_rec = _local_window_solver(
+                local_window_ctx, sources[batch_indices], receivers[batch_indices],
+                spec.physics, spec.backend, dev,
             )
             if len(window) == 4:
                 z0, z1, x0, x1 = window
                 y0, y1 = 0, 0
-                local_shape = (z1 - z0, x1 - x0)
-                rebase_kwargs = {"z0": z0, "x0": x0}
-                vp_slice = (slice(z0, z1), slice(x0, x1))
             else:
                 z0, z1, y0, y1, x0, x1 = window
-                local_shape = (z1 - z0, y1 - y0, x1 - x0)
-                rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-                vp_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-            cache = local_window_ctx["solver_cache"]
-            if local_shape not in cache:
-                # Mirror _fwi_train_step's cache cap.
-                if len(cache) >= 4:
-                    oldest = next(iter(cache))
-                    del cache[oldest]
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                cache[local_shape] = _build_solver(
-                    spec.physics, spec.backend, local_shape, dh,
-                    local_window_ctx["dt"], local_window_ctx["nt"], dev,
-                )
-            else:
-                cache[local_shape] = cache.pop(local_shape)  # LRU touch
-            chunk_solver = cache[local_shape]
-            chunk_src, chunk_rec = _rebase_geometry_to_window(
-                sources[batch_indices], receivers[batch_indices], **rebase_kwargs,
-            )
             chunk_vp_base = vp_base[vp_slice].contiguous()
 
         # ---- Forward + bandpass syn + loss + backward → FWI grad image ------
