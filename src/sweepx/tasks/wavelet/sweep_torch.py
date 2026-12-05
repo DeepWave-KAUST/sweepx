@@ -901,7 +901,7 @@ def prepare_wavelet_inversion_data(config: WaveletInversionConfig) -> PreparedWa
 def build_sweep_solver(config: WaveletInversionConfig, data: PreparedWaveletData, device):
     """Create a sweep acoustic PropTorch solver (2D or 3D per config.equation)."""
 
-    from sweep.propagator.options import BoundaryOptions, CUDAOptions, MemoryOptions
+    from sweep.propagator.options import BoundarySaving
     from sweep.propagator.torch import PropTorch
 
     if config.equation == "Acoustic3D":
@@ -928,16 +928,10 @@ def build_sweep_solver(config: WaveletInversionConfig, data: PreparedWaveletData
         free_surface=config.free_surface,
     )
     if config.backend == "cuda":
-        cuda_options = CUDAOptions(
-            memory=MemoryOptions(
-                strategy="boundary",
-                boundary=BoundaryOptions(storage="gpu"),
-            )
-        )
         return PropTorch(
             equation, **common,
             backend="torch", impl="c",
-            cuda_options=cuda_options,
+            memory=BoundarySaving(storage="gpu"),
         )
     if config.backend == "eager":
         return PropTorch(equation, **common, backend="torch", impl="eager")

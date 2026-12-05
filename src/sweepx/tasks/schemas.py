@@ -30,11 +30,11 @@ from pydantic import (
 )
 
 from sweep.propagator.options import (
-    BoundaryOptions,
+    BoundarySaving,
     CUDAOptions,
-    CkptOptions,
+    Ckpt,
     EagerOptions,
-    MemoryOptions,
+    Full,
 )
 
 
@@ -84,7 +84,7 @@ class BoundaryOptionsModel(_Forbid):
     # a free capability check instead of a silently ignored truncation.
     tail_steps: int | None = Field(default=None, gt=0)
 
-    def to_dataclass(self) -> BoundaryOptions:
+    def to_dataclass(self) -> BoundarySaving:
         dump = self.model_dump()
         # None means "feature not requested" — drop the key entirely so this
         # model still drives every sweep released before tail truncation
@@ -93,7 +93,7 @@ class BoundaryOptionsModel(_Forbid):
         # user asked for something their core cannot do, not always.
         if dump.get("tail_steps") is None:
             dump.pop("tail_steps", None)
-        return BoundaryOptions(**dump)
+        return BoundarySaving(**dump)
 
 
 
@@ -104,8 +104,8 @@ class CkptOptionsModel(_Forbid):
     storage: Literal["gpu", "cpu"] = "gpu"
     pinned_memory: bool | None = None
 
-    def to_dataclass(self) -> CkptOptions:
-        return CkptOptions(**self.model_dump())
+    def to_dataclass(self) -> Ckpt:
+        return Ckpt(**self.model_dump())
 
 
 class MemoryOptionsModel(_Forbid):
@@ -143,12 +143,14 @@ class MemoryOptionsModel(_Forbid):
                              f"not {self.strategy!r}.")
         return self
 
-    def to_dataclass(self) -> MemoryOptions:
-        return MemoryOptions(
-            strategy=self.strategy,
-            boundary=self.boundary.to_dataclass() if self.boundary else None,
-            ckpt=self.ckpt.to_dataclass() if self.ckpt else None,
-        )
+    def to_dataclass(self) -> "Full | BoundarySaving | Ckpt":
+        """sweep's memory strategy: ``Full()``, ``BoundarySaving(...)`` or
+        ``Ckpt(...)``."""
+        if self.strategy == "boundary":
+            return self.boundary.to_dataclass()
+        if self.strategy == "ckpt":
+            return self.ckpt.to_dataclass()
+        return Full()
 
 
 class CUDAOptionsModel(_Forbid):
