@@ -1,6 +1,8 @@
 """Conventional FWI task runner (mixin). Verbatim from runner.py."""
 import os
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 import numpy as np
 from sweepx.io.cuda_prefetch import stage_chunks
 from sweepx.tasks.schemas import FWISpec
@@ -99,6 +101,7 @@ from sweepx.tasks._helpers.stages import (
     _stage_checkpoint_fields,
 )
 from sweepx.tasks._helpers.stop import _GracefulStopper
+from sweepx.tasks._helpers.tprof import NO_PROFILE, StepProfile
 from sweepx.tasks._helpers.util import _apply_seed
 from sweepx.tasks._helpers.wavelet_build import (
     _build_wavelet,
@@ -234,6 +237,840 @@ def _check_grad_smooth(spec, shape, names) -> None:
                     "or drop them.")
 
 
+# Local-window solvers kept per window shape (least recently used out first):
+# each c-backend solver pins GPU memory for its wavefield + PML buffers.
+_LOCAL_SOLVER_CACHE_CAP = 4
+
+
+@dataclass
+class _StepInputs:
+    """What one optimizer step of the conventional FWI path works on: the
+    arguments of ``_fwi_train_step`` plus the shot chunks and the loss
+    normalisation it derives from them."""
+
+    spec: Any
+    solver: Any
+    wavelet: Any
+    sources: Any
+    receivers: Any
+    inv_in_order: list
+    inv_by_name: dict
+    obs: Any
+    optimizer: Any
+    dev: Any
+    dist_info: Any
+    reparam_net: Any
+    local_window_ctx: dict | None
+    syn_bandpass: Any
+    stage_dt: float | None
+    state_for_dump: dict | None
+    take_qc_snapshot: bool
+    tv_prior: Any
+    smooth_weight: float
+    diff_prior: Any
+    diff_weight: float
+    diff_weight_mode: str
+    diff_kind: str
+    diff_apply: bool
+    diff_sds_t: tuple
+    diff_seed: int
+    grad_smoothers: dict | None
+    water_mask: Any
+    chunks: list
+    data_mask: Any
+    global_batchsize: int
+    global_norm: float
+
+
+def _step_shot_chunks(spec, nshots, stage_batchsize, dist_info):
+    """Draw this step's shots and split this rank's share into chunks.
+
+    Returns ``(global_batchsize, chunks)``. Rank 0 draws ``global_batchsize``
+    of the ``nshots`` shots and broadcasts them; each rank takes its
+    round-robin share and cuts it into ``train_shot_batchsize`` chunks.
+    """
+    from sweepx.tasks.runtime import distributed as _dist
+
+    global_batchsize = min(
+        int(stage_batchsize) if stage_batchsize is not None else int(spec.batchsize),
+        nshots,
+    )
+    if spec.optimizer.kind == "lbfgs" and global_batchsize < nshots:
+        raise ValueError(
+            f"L-BFGS builds its curvature from successive gradients of one misfit, "
+            f"but a batch of {global_batchsize} of the {nshots} shots is a new misfit "
+            f"every epoch, which sends the model to unphysical velocities. Set "
+            f"batchsize to {nshots}, or use adam / sgd for shot batches.")
+
+    # Rank 0 picks the global shot indices, then broadcasts.
+    if dist_info.is_root:
+        shot_idx_global = np.random.choice(nshots, size=global_batchsize, replace=False)
+    else:
+        shot_idx_global = None
+    shot_idx_global = _dist.broadcast_shot_indices(
+        shot_idx_global, global_batchsize, dist_info, src=0
+    )
+
+    local_shots = _dist.split_for_rank(shot_idx_global, dist_info)
+    chunk_size = spec.train_shot_batchsize or max(len(local_shots), 1)
+    if len(local_shots) > 0:
+        chunks = [local_shots[i:i + chunk_size]
+                  for i in range(0, len(local_shots), chunk_size)]
+    else:
+        chunks = []
+    return global_batchsize, chunks
+
+
+def _step_loss_norm(spec, obs, global_batchsize, data_mask) -> float:
+    """Global element count the summed misfit is divided by, so that
+    ``all_reduce(SUM)`` of the gradients is the gradient of the global
+    per-element mean loss."""
+    # Pulled from a sample obs slice so any inferred dimension (nt, nrec)
+    # stays in sync.
+    sample = obs[:1]
+    per_shot_numel = int(sample.numel())
+    global_norm = float(per_shot_numel * global_batchsize)
+    if data_mask is not None and not _MASK_WINDOW_TRACE_COSINE(spec):
+        # Pointwise misfits lose the muted samples from the sum, so the norm
+        # must shrink by the kept fraction. NOT so for windowed trace_cosine:
+        # its per-trace value is broadcast over ALL nt samples regardless of
+        # the mask, so the sum keeps its full-length scale and shrinking the
+        # norm would inflate the reported loss by 1/mask.mean().
+        global_norm = float(global_norm * max(float(data_mask.float().mean()), 1.0e-6))
+    return global_norm
+
+
+def _enable_backward_illumination(spec, solver) -> None:
+    """Turn on the c-backend's opt-in backward illumination on ``solver`` when
+    illumination_precondition is active; otherwise
+    ``solver.source_illumination`` stays None and the precondition silently
+    no-ops. Harmless on older cores (plain attr, ignored)."""
+    if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
+        try:
+            solver.compute_illumination = True
+        except Exception:
+            pass
+
+
+def _local_window_solver(c: _StepInputs, chunk_src, chunk_rec):
+    """The local model window of one shot chunk.
+
+    Returns ``(window, model_slice, local_solver, local_src, local_rec)``: the
+    window bounds -- ``(z0, z1, x0, x1)`` or ``(z0, z1, y0, y1, x0, x1)`` --
+    the slice that cuts it out of a full-grid model, a solver of the window's
+    shape (cached per shape) and the chunk's geometry in window indices.
+    """
+    import torch
+
+    ctx = c.local_window_ctx
+    win_spec = ctx["spec"]
+    full_shape = ctx["shape"]
+    dh = ctx["dh"]
+    window = _compute_local_window(
+        chunk_src, chunk_rec, full_shape, dh, win_spec,
+    )
+    if len(window) == 4:
+        z0, z1, x0, x1 = window
+        local_shape = (z1 - z0, x1 - x0)
+        rebase_kwargs = {"z0": z0, "x0": x0}
+        model_slice = (slice(z0, z1), slice(x0, x1))
+    else:
+        z0, z1, y0, y1, x0, x1 = window
+        local_shape = (z1 - z0, y1 - y0, x1 - x0)
+        rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
+        model_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
+    cache = ctx["solver_cache"]
+    cache_key = local_shape
+    if cache_key not in cache:
+        # Bound the cache so randomly varying windows don't accumulate
+        # solvers indefinitely. Evict the least-recently-used entry when
+        # over the cap.
+        if len(cache) >= _LOCAL_SOLVER_CACHE_CAP:
+            # dict insertion-ordered: drop the oldest entry.
+            oldest = next(iter(cache))
+            del cache[oldest]
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        cache[cache_key] = _build_solver(
+            c.spec.physics, c.spec.backend, local_shape,
+            dh, ctx["dt"], ctx["nt"], c.dev,
+        )
+    else:
+        # Move-to-end so this entry is "most recently used".
+        cache[cache_key] = cache.pop(cache_key)
+    local_solver = cache[cache_key]
+    local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
+    return window, model_slice, local_solver, local_src, local_rec
+
+
+def _models_with_vp(inv_by_name: dict, vp) -> list:
+    """The solver's model list with ``vp`` in place of the stored vp."""
+    return [
+        vp if name == "vp" else inv_by_name[name]
+        for name in inv_by_name
+    ] if len(inv_by_name) > 1 else [vp]
+
+
+def _chunk_inputs(c: _StepInputs, chunk_idx):
+    """``(models, solver, sources, receivers)`` of one shot chunk for a pass
+    whose autograd graph runs from the loss back to the optimized tensors.
+
+    In reparam mode a fresh vp is rendered each chunk so the graph from solver
+    -> loss -> backward flows into the network's parameters; the other inv
+    tensors (if any) pass through unchanged. With ``local_window_ctx`` set,
+    the chunk gets a crop of the model, a solver of that shape and
+    window-local geometry indices.
+    """
+    chunk_src = c.sources[chunk_idx]
+    chunk_rec = c.receivers[chunk_idx]
+    if c.local_window_ctx is None:
+        if c.reparam_net is None:
+            return c.inv_in_order, c.solver, chunk_src, chunk_rec
+        return (_models_with_vp(c.inv_by_name, c.reparam_net()),
+                c.solver, chunk_src, chunk_rec)
+    window, vp_slice, local_solver, local_src, local_rec = _local_window_solver(
+        c, chunk_src, chunk_rec)
+    # Build the model list. Only vp is currently supported as
+    # the windowed model; non-vp models pass through unmodified.
+    if c.reparam_net is not None:
+        if len(window) != 4:
+            raise NotImplementedError(
+                "Reparam render_window is only implemented for 2-D "
+                "grids; disable spec.reparam for 3-D local windowing."
+            )
+        z0, z1, x0, x1 = window
+        local_vp = c.reparam_net.render_window(z0, z1, x0, x1)
+    else:
+        # Slicing a leaf tensor yields a view; PyTorch's autograd
+        # scatters the gradient back to the leaf at vp_slice.
+        local_vp = c.inv_by_name["vp"][vp_slice]
+    local_vp = local_vp.contiguous()
+    models = _models_with_vp(c.inv_by_name, local_vp)
+    _enable_backward_illumination(c.spec, local_solver)
+    return models, local_solver, local_src, local_rec
+
+
+def _two_pass_chunk_inputs(c: _StepInputs, chunk_idx, leaf):
+    """``(models, solver, sources, receivers)`` of one shot chunk for the
+    two-pass reparam step: the detached full-grid velocity ``leaf`` (or its
+    local window) stands in for the network output."""
+    chunk_src = c.sources[chunk_idx]
+    chunk_rec = c.receivers[chunk_idx]
+    if c.local_window_ctx is None:
+        models = [leaf]
+        _enable_backward_illumination(c.spec, c.solver)
+        return models, c.solver, chunk_src, chunk_rec
+    _, leaf_slice, local_solver, local_src, local_rec = _local_window_solver(
+        c, chunk_src, chunk_rec)
+    # View into leaf — gradient scatters back to leaf.grad on backward.
+    models = [leaf[leaf_slice].contiguous()]
+    _enable_backward_illumination(c.spec, local_solver)
+    return models, local_solver, local_src, local_rec
+
+
+def _chunk_misfit_backward(c: _StepInputs, chunk, chunk_solver, chunk_src,
+                           chunk_rec, models, staged_obs, prof=NO_PROFILE):
+    """Forward one shot chunk, band-pass syn like the stage's obs, take the
+    summed misfit and backpropagate it (normalised by ``c.global_norm``).
+
+    Returns ``(syn, obs_chunk, loss_t)``; ``loss_t`` is the un-normalised sum.
+    """
+    syn = chunk_solver(c.wavelet, chunk_src, chunk_rec, models=models)
+    prof.lap("fwd")
+    if c.syn_bandpass is not None and c.stage_dt is not None:
+        syn = _bandpass_syn_torch(syn, c.syn_bandpass.lo_hz, c.syn_bandpass.hi_hz,
+                                  c.stage_dt, order=c.syn_bandpass.order)
+    prof.lap("bp")
+    obs_chunk = next(staged_obs)
+    prof.lap("obs_h2d")
+    loss_t = _loss_sum(syn, obs_chunk, c.spec.loss, _mask_chunk(c.data_mask, chunk, c.dev),
+                       window_mode=_MASK_WINDOW(c.spec))
+    prof.lap("loss")
+    (loss_t / c.global_norm).backward()
+    prof.lap("bwd")
+    return syn, obs_chunk, loss_t
+
+
+_TWO_PASS_PHASES = ("render", "fwd", "bp", "obs_h2d", "loss", "bwd", "reparam")
+
+
+def _report_single_step(prof) -> None:
+    """The ``SWEEP_TASKS_TPROF=1`` line of a single-step optimizer step."""
+    ms = prof.ms
+    print(f"[tprof] zero={ms('zero'):5.1f} "
+          f"fwd={ms('fwd'):6.1f} "
+          f"bp={ms('bp'):4.1f} "
+          f"obs_h2d={ms('obs_h2d'):5.1f} "
+          f"loss={ms('loss'):4.1f} "
+          f"bwd={ms('bwd'):6.1f} "
+          f"item={ms('item'):4.1f} "
+          f"snap_d2h={ms('snap_d2h'):5.1f} "
+          f"reduce={ms('reduce'):4.1f} "
+          f"step={ms('step'):5.1f} "
+          f"TOTAL={prof.total * 1000.0:6.1f}ms")
+
+
+def _report_two_pass(prof) -> None:
+    """The ``SWEEP_TASKS_TPROF=1`` line of a two-pass reparam optimizer step."""
+    _pf = prof.seconds
+    _tot = sum(_pf.values()) * 1e3
+    # the band-pass of syn and the wait for the obs chunk count as loss time
+    _loss = _pf['bp'] + _pf['obs_h2d'] + _pf['loss']
+    print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
+          f"loss={_loss*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
+          f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
+
+
+def _solver_time_axis(spec, dist_info):
+    """``(dt, nt)`` the solver runs at: ``time.dt`` / ``time.nt``, or
+    ``data_plan.dt_target_s`` over the same total time when the obs is
+    resampled to it."""
+    effective_dt = float(spec.time.dt)
+    effective_nt = int(spec.time.nt)
+    if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
+        target_dt = float(spec.data_plan.dt_target_s)
+        if abs(target_dt - effective_dt) > 1e-12:
+            new_nt = int(round(effective_dt * effective_nt / target_dt))
+            if dist_info.is_root:
+                print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
+                      f"solver: dt {effective_dt} -> {target_dt}, nt "
+                      f"{effective_nt} -> {new_nt}")
+            effective_dt = target_dt
+            effective_nt = new_nt
+    return effective_dt, effective_nt
+
+
+def _cfl_precheck(spec, init_models, effective_dt, dist_info) -> None:
+    """CFL check on the first starting model's vmax."""
+    # CFL pre-check from the init_model vmax (cheap mmap peek).
+    try:
+        ref = init_models[0]
+        if ref.constant is not None:
+            vmax_estimate = float(ref.constant)
+        else:
+            vmax_estimate = float(_model_array(ref, mmap=True).max())
+        if vmax_estimate > 0 and dist_info.is_root:
+            _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
+    except FileNotFoundError:
+        pass
+
+
+def _materialized_plan_dataset(spec, init_models, effective_dt, effective_nt,
+                                   segy_cache, dev, dist_info):
+    """One static single-source dataset from ``obs.plan`` (``sampling`` unset),
+    with a solver on its (cropped) grid. Marks the obs in ``segy_cache`` as
+    already at the solver dt."""
+    import torch
+
+    from sweepx.tasks.plan_materialize import materialize_plan_dataset
+    _mat = materialize_plan_dataset(
+        spec, init_models,
+        effective_dt=effective_dt, effective_nt=effective_nt,
+        source_delay_s=_get_wavelet_source_delay_s(spec.wavelet),
+        verbose=dist_info.is_root,
+    )
+    sources = _mat["sources"]
+    receivers = _mat["receivers"]
+    obs = torch.from_numpy(_mat["obs"])
+    shape = tuple(_mat["shape"])
+    model_plan_cropped = _mat["cropped_models"] or None
+    crop_box = _mat.get("crop_box")
+    nshots = int(_mat["nshots"])
+    # Rebuild solver at the materialised (cropped) grid.
+    solver = _build_solver(
+        spec.physics, spec.backend, shape, spec.grid.dh,
+        effective_dt, effective_nt, dev,
+    )
+    # Mark obs as already at solver dt so the pristine_dt detector
+    # below does not schedule a redundant per-stage resample.
+    segy_cache["__materialized_plan__"] = {"dt_s": float(_mat["native_dt"])}
+    if dist_info.is_root:
+        print(f"[fwi] obs.plan materialised (single-source): "
+              f"nshots={nshots} nrec={_mat['nrec']} shape={shape}")
+    return (_mat, sources, receivers, obs, shape, model_plan_cropped, crop_box,
+            nshots, solver)
+
+
+def _geometry_with_model_plan(spec, init_models, shape, native_shape, solver,
+                                  segy_cache, effective_dt, effective_nt, dev,
+                                  dist_info):
+    """Shot / receiver grid indices from ``geometry``; with ``model_plan`` set,
+    the cropped models, the geometry on the cropped grid and a solver of that
+    shape as well."""
+    model_plan_cropped = None
+    model_plan_keep = None
+    crop_box = None
+    sources, receivers = _build_geometry_2d(
+        spec.geometry, shape, dh=spec.grid.dh, segy_cache=segy_cache,
+        topography=spec.physics.topography,
+    )
+    nshots = int(sources.shape[0])
+
+    # 3c) Gap 2 — apply model_plan if set: crop every loaded model array,
+    # drop out-of-window sources, rebase geometry indices to the crop.
+    if spec.model_plan is not None:
+        loaded_originals = []
+        for ref in init_models:
+            if ref.constant is not None:
+                loaded_originals.append(
+                    (ref.name, np.full(tuple(ref.shape), float(ref.constant), dtype=np.float32))
+                )
+            else:
+                loaded_originals.append(
+                    (ref.name, _model_array(ref))
+                )
+        model_plan_cropped, sources, receivers, model_plan_keep = _apply_model_plan_to_fwi(
+            spec, loaded_originals, sources, receivers, spec.grid.dh,
+        )
+        crop_box = _model_plan_crop_box(spec, native_shape, spec.grid.dh)
+        new_shape = next(iter(model_plan_cropped.values())).shape
+        if dist_info.is_root:
+            print(f"[model_plan] vp shape {shape} -> {new_shape}, "
+                  f"sources kept: {int((model_plan_keep is None) or model_plan_keep.sum())}"
+                  f"/{nshots}")
+        shape = tuple(new_shape)
+        nshots = int(sources.shape[0])
+        # Rebuild solver at the cropped grid.
+        solver = _build_solver(
+            spec.physics, spec.backend, shape, spec.grid.dh,
+            effective_dt, effective_nt, dev,
+        )
+    return (sources, receivers, nshots, shape, solver, model_plan_cropped,
+            model_plan_keep, crop_box)
+
+
+def _inversion_water(spec, native_shape, crop_box, shape, inv_by_name,
+                         required_names, dist_info):
+    """The ``water:`` layer on the inversion's own frame (the starting model's
+    grid, cropped like the models were), or None."""
+    water = WaterRegion.from_task(spec, native_shape, float(spec.grid.dh))
+    if water is not None:
+        if crop_box is not None:
+            water = water.cropped(*crop_box)
+        if tuple(water.frame_shape) != tuple(shape):
+            raise ValueError(
+                f"water: the model grid is {tuple(shape)} but the water "
+                f"frame is {tuple(water.frame_shape)}")
+        if "vp" not in inv_by_name:
+            raise ValueError(
+                f"water: holds `vp` at water.velocity, but this equation "
+                f"inverts {required_names}")
+        if dist_info.is_root:
+            print(f"[fwi] water: {water.describe()}")
+    return water
+
+
+def _build_vp_reparam(spec, inv_by_name, inv_in_order, required_names, water,
+                          shape, dist_info):
+    """The network that renders vp (``reparam``), the pristine base it was
+    built on and the model list with the rendered vp in it; ``(None, None,
+    inv_in_order)`` without reparam. Puts the rendered vp in ``inv_by_name``."""
+    import torch
+
+    reparam_net = None
+    pristine_base_vp = None
+    if spec.reparam is not None and "vp" in inv_by_name:
+        # The network renders water.velocity in the water from its first
+        # render on; in reset_each_stage mode each stage entry drops that
+        # pin again and re-bakes the base (_prepare_stage).
+        _wm0 = (torch.from_numpy(water.mask_on_grid(shape, float(spec.grid.dh)))
+                if water is not None else None)
+        reparam_net = _build_reparam_net(
+            spec.reparam, inv_by_name["vp"], _effective_bound(spec.model_bounds, "vp"),
+            water_mask=_wm0,
+            water_vp=(water.velocity if water is not None else 1500.0),
+        )
+        # Keep the pristine base around for stage transitions — at each
+        # new stage we bilinear-resample THIS to the new shape and feed
+        # the network. The network's learned parameters carry over.
+        pristine_base_vp = inv_by_name["vp"].detach().clone()
+        # Replace inv_by_name["vp"] with the rendered velocity — and
+        # turn off requires_grad on it so the optimizer never sees it.
+        with torch.no_grad():
+            rendered = reparam_net().detach()
+        inv_by_name["vp"] = rendered
+        inv_in_order = [
+            rendered if n == "vp" else inv_by_name[n] for n in required_names
+        ]
+        if dist_info.is_root:
+            n_params = sum(p.numel() for p in reparam_net.parameters())
+            print(f"[fwi] reparam=velocity_inr  net_params={n_params:,}  "
+                  f"lr={spec.reparam.lr:.3e}  hash_enabled={spec.reparam.hash.enabled}")
+    return reparam_net, pristine_base_vp, inv_in_order
+
+
+def _build_fwi_optimizer(spec, reparam_net, inv_by_name, required_names):
+    """The optimizer of the inverted grid models, or of the reparam network's
+    parameters (with ``reparam.init_optimizer_from`` loaded into it)."""
+    import torch
+
+    if reparam_net is not None:
+        # In reparam mode the optimizer trains the network's parameters,
+        # not the vp tensor. The top-level optimizer.lr is meaningful
+        # for grid-FWI (~25) but completely wrong for SIREN/hash params
+        # (~1e-4); we use spec.reparam.lr instead. The kind/betas/eps
+        # still come from spec.optimizer.
+        optimizer = _build_reparam_optimizer(
+            spec.optimizer, reparam_net.parameters(), float(spec.reparam.lr),
+        )
+        # Restoring only the network weights is not equivalent to a
+        # continuous run, so a missing state file raises rather than
+        # silently leaving a zero state -- that reads as "resumed, and the
+        # mismatch is something else".
+        _iof = getattr(spec.reparam, "init_optimizer_from", None)
+        if _iof:
+            from pathlib import Path as _P
+            if str(_iof) == "auto":
+                _if = getattr(spec.reparam, "init_from", None)
+                if not _if:
+                    raise ValueError(
+                        "reparam.init_optimizer_from='auto' needs "
+                        "reparam.init_from set as well -- it is derived "
+                        "from that path")
+                _op = _P(str(_if).replace("reparam_net_iter", "optim_iter"))
+                if _op == _P(str(_if)):
+                    _op = _P(str(_if)).with_name("optim.pt")
+            else:
+                _op = _P(str(_iof))
+            if not _op.exists():
+                raise FileNotFoundError(
+                    f"reparam.init_optimizer_from -> {_op} does not exist. "
+                    "Without Adam's moments a resume is not equivalent to a "
+                    "continuous run (the first dozen steps take a completely "
+                    "different step scale), so this refuses to continue "
+                    "silently. Either provide the file or set "
+                    "init_optimizer_from to null.")
+            _sd = torch.load(str(_op), map_location="cpu", weights_only=False)
+            _os = (_sd["optimizer"]
+                   if isinstance(_sd, dict) and "optimizer" in _sd else _sd)
+            optimizer.load_state_dict(_os)
+            _st = _os.get("state", {})
+            _step = next((float(v["step"]) for v in _st.values()
+                          if "step" in v), None)
+            print(f"[reparam] init_optimizer_from: Adam state <- {_op} "
+                  f"(tensors={len(_st)}, step={_step})", flush=True)
+    else:
+        optimizer = _build_optimizer(spec.optimizer, inv_by_name, required_names,
+                                     model_bounds=spec.model_bounds)
+    return optimizer
+
+
+def _build_tv_prior(spec, dist_info):
+    """``(TVPrior, weight)`` of ``smooth_regularization``, or ``(None, 0.0)``."""
+    tv_prior = None
+    smooth_weight = 0.0
+    _smooth_spec = getattr(spec, "smooth_regularization", None)
+    if _smooth_spec is not None and float(_smooth_spec.weight) > 0.0:
+        from sweepx.nn import TVPrior
+        tv_prior = TVPrior(
+            order=_smooth_spec.order,
+            x_weight=float(_smooth_spec.x_weight),
+            y_weight=float(_smooth_spec.y_weight),
+            z_weight=float(_smooth_spec.z_weight),
+            velocity_scale_m_s=float(_smooth_spec.velocity_scale_m_s),
+        )
+        smooth_weight = float(_smooth_spec.weight)
+        if dist_info.is_root:
+            print(f"[fwi] smooth_regularization (TVPrior) ON: "
+                  f"weight={smooth_weight:.2e} order={_smooth_spec.order}")
+    return tv_prior, smooth_weight
+
+
+def _build_diffusion_prior(spec, dev, dist_info):
+    """The ``diffusion_prior`` and its settings: ``(prior, weight, weight_mode,
+    kind, every, start_band, sds_t)``; the prior is None when it is off."""
+    diff_prior = None
+    diff_weight = 0.0
+    diff_weight_mode = "relative"
+    diff_kind = "red"
+    diff_every = 1
+    diff_start_band = 0
+    diff_sds_t = (0.02, 0.5)
+    _diff_spec = getattr(spec, "diffusion_prior", None)
+    if _diff_spec is not None and getattr(_diff_spec, "enabled", True) \
+            and float(_diff_spec.weight) > 0.0:
+        from sweepx.nn.diffusion import DiffusionVelocityPrior
+        diff_prior = DiffusionVelocityPrior(
+            ckpt_path=str(_diff_spec.ckpt_path), device=str(dev),
+            mode=_diff_spec.mode, strength=float(_diff_spec.strength),
+            ddim_steps=int(_diff_spec.ddim_steps), patch=int(_diff_spec.patch),
+            stride=int(_diff_spec.stride), vmin=_diff_spec.vmin,
+            vmax=_diff_spec.vmax, use_ema=bool(_diff_spec.use_ema),
+        )
+        diff_weight = float(_diff_spec.weight)
+        diff_weight_mode = _diff_spec.weight_mode
+        diff_kind = _diff_spec.kind
+        diff_every = int(_diff_spec.every)
+        diff_start_band = int(_diff_spec.start_band)
+        diff_sds_t = (float(_diff_spec.sds_t_lo), float(_diff_spec.sds_t_hi))
+        if dist_info.is_root:
+            print(f"[fwi] diffusion_prior ({diff_kind}, {diff_weight_mode}) ON: "
+                  f"weight={diff_weight:.3g} mode={_diff_spec.mode} "
+                  f"strength={_diff_spec.strength} every={diff_every} "
+                  f"start_band={diff_start_band} "
+                  f"vmin={diff_prior.vmin:.0f} vmax={diff_prior.vmax:.0f} "
+                  f"ckpt={_diff_spec.ckpt_path.name}")
+    return (diff_prior, diff_weight, diff_weight_mode, diff_kind, diff_every,
+            diff_start_band, diff_sds_t)
+
+
+def _build_grad_smoothers(spec, required_names, dev, dist_info) -> dict:
+    """Model name -> ``(smoother, every)`` for each ``grad_smooth`` block."""
+    _gsmooth = {}         # model name -> (smoother, every)
+    for _name, _gs in _grad_smooth_blocks(spec.grad_smooth, required_names).items():
+        _gsmooth[_name] = (_build_grad_smoother(_gs, dev), int(_gs.every))
+        if dist_info.is_root:
+            print(f"[fwi] grad_smooth (Gaussian) ON for {_name}: sigma_z="
+                  f"{_gs.sigma_z_cells} sigma_x={_gs.sigma_x_cells} "
+                  f"sigma_y={_gs.sigma_y_cells} every={_gs.every}")
+    return _gsmooth
+
+
+def _load_resume_checkpoint(spec, task_dir, dist_info):
+    """``(ckpt, losses, start_epoch, resume_src)`` of the run to continue
+    (``resume_from`` / ``resume``), or ``(None, [], 0, None)``. Rank 0 loads
+    and broadcasts."""
+    from sweepx.tasks.runtime import distributed as _dist
+
+    losses: list[float] = []
+    start_epoch = 0
+    resume_src: str | None = None
+    ckpt = None
+    if spec.resume_from:
+        resume_src = spec.resume_from
+        ckpt_dir = Path(spec.output_dir).expanduser() / spec.resume_from
+    elif spec.resume and (task_dir / "checkpoint.pt").exists():
+        resume_src = task_dir.name
+        ckpt_dir = task_dir
+    else:
+        ckpt_dir = None
+    if ckpt_dir is not None:
+        if dist_info.is_root:
+            ckpt = _load_checkpoint(ckpt_dir)
+        ckpt = _dist.broadcast_object(ckpt, dist_info, src=0)
+        losses = list(ckpt.get("losses", []))
+        start_epoch = int(ckpt["epoch"]) + 1
+    return ckpt, losses, start_epoch, resume_src
+
+
+def _pristine_obs_snapshot(obs, dist_info):
+    """The obs every stage re-derives its own from, as numpy, with its time
+    and receiver axes: ``(pristine_obs_np, time_axis, receiver_axis)``. Shared
+    between ranks through one mmap'd file when it is large."""
+    import torch
+
+    from sweepx.tasks.runtime import distributed as _dist
+
+    pristine_time_axis = -3 if obs.ndim >= 4 else -2
+    pristine_recv_axis = -2 if obs.ndim >= 4 else -1
+    pristine_obs_np = (obs.detach().cpu().numpy() if isinstance(obs, torch.Tensor)
+                       else np.asarray(obs))
+    # Multi-rank memory share: when the runner is torchrun-launched
+    # (world_size > 1), every rank otherwise holds its own ~per-shot
+    # × per-trace × nt float32 copy of pristine_obs_np (no slicing
+    # at this point). For Viking-scale 2-D obs this is ~2 GB/rank ×
+    # 8 ranks = 16 GB JUST for the pristine snapshot, plus transient
+    # bandpass/resample doubles during stage transitions, easily
+    # OOMs at finer stages. Mitigate by writing the snapshot once
+    # (rank 0) to a tmpfile under /dev/shm and re-opening it via
+    # ``np.load(..., mmap_mode='r')`` everywhere — Linux shares the
+    # file's pages across processes through the page cache, so the
+    # per-rank RSS attribution stays tiny.
+    if dist_info.is_distributed and pristine_obs_np.nbytes > 64 * 1024 * 1024:
+        import os
+        import tempfile
+
+        jid = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
+        shm_dir = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
+        shared_path = shm_dir / f"sweep_tasks_pristine_obs_{jid}.npy"
+        if dist_info.is_root:
+            np.save(shared_path, pristine_obs_np)
+        _dist.barrier(dist_info)
+        try:
+            pristine_obs_np = np.load(shared_path, mmap_mode="r")
+            if dist_info.is_root:
+                print(f"[fwi] pristine_obs_np ({pristine_obs_np.nbytes / (1<<30):.2f} GB) "
+                      f"shared via {shared_path} (mmap'd by every rank)")
+        except Exception as err:  # noqa: BLE001
+            if dist_info.is_root:
+                print(f"[fwi] pristine_obs_np shared-mmap fallback "
+                      f"failed ({err}); each rank keeps its own copy.")
+    return pristine_obs_np, pristine_time_axis, pristine_recv_axis
+
+
+def _pristine_physical_geometry(spec, segy_cache, mat, sources, receivers,
+                                    effective_dt, effective_nt):
+    """Un-rounded physical shot / receiver positions (m) the stages snap to
+    their grids. ``mat`` is the materialised ``obs.plan`` dataset, or None."""
+    from sweepx.io.geometry import PhysicalGeometry
+
+    pristine_physical_geom = None
+    seg_geom_kinds = ("from_segy_headers", "from_segy_index")
+    if getattr(spec.geometry, "kind", None) in seg_geom_kinds and segy_cache:
+        # The geometry resolver populated segy_cache; grab the payload
+        # back and use its original physical_geometry (un-rounded).
+        for payload in segy_cache.values():
+            pg_orig = payload.get("physical_geometry") if isinstance(payload, dict) else None
+            if pg_orig is not None and hasattr(pg_orig, "sources_xyz_m"):
+                pristine_physical_geom = PhysicalGeometry(
+                    sources_xyz_m=np.asarray(pg_orig.sources_xyz_m, dtype="float64"),
+                    receivers_xyz_m=np.asarray(pg_orig.receivers_xyz_m, dtype="float64"),
+                    dt=effective_dt, nt=effective_nt,
+                )
+                break
+    if pristine_physical_geom is None and mat is not None:
+        # Same for obs.plan: the materialised indices are rounded to the
+        # native grid, and re-snapping those at a coarser dh puts shots on
+        # half cells and merges neighbours (25 m from 12.5 m: 1001 -> 503).
+        pristine_physical_geom = PhysicalGeometry(
+            sources_xyz_m=mat["sources_m"], receivers_xyz_m=mat["receivers_m"],
+            dt=effective_dt, nt=effective_nt,
+        )
+    if pristine_physical_geom is None:
+        pristine_physical_geom = PhysicalGeometry(
+            sources_xyz_m=sources.astype("float64") * float(spec.grid.dh),
+            receivers_xyz_m=receivers.astype("float64") * float(spec.grid.dh),
+            dt=effective_dt, nt=effective_nt,
+        )
+    return pristine_physical_geom
+
+
+def _obs_native_dt(spec, segy_cache, effective_dt, dist_info) -> float:
+    """Sampling interval of the pristine obs: the SEG-Y / plan file's own dt
+    when it was not resampled at load time, else the solver dt."""
+    obs_native_dt = float(effective_dt)
+    if (spec.data_plan is None or spec.data_plan.dt_target_s is None) and (
+        (getattr(spec.obs, "segy", None) is not None
+         or getattr(spec.obs, "segy_index", None) is not None
+         or getattr(spec.obs, "plan", None) is not None)
+    ) and segy_cache:
+        for payload in segy_cache.values():
+            if isinstance(payload, dict) and "dt_s" in payload:
+                obs_native_dt = float(payload["dt_s"])
+                break
+        if abs(obs_native_dt - float(effective_dt)) > 1e-12 and dist_info.is_root:
+            print(f"[fwi] obs native dt={obs_native_dt}s differs from solver "
+                  f"dt={effective_dt}s; pristine_dt set to SEG-Y native so "
+                  f"per-stage resample lines up. Set spec.data_plan.dt_target_s "
+                  f"to force an upfront resample.")
+    return obs_native_dt
+
+
+def _stage_local_window_ctx(spec, state):
+    """The per-batch local-window context of this stage (``local_model_window``),
+    or None."""
+    local_window_ctx = None
+    if (spec.local_model_window is not None
+            and spec.local_model_window.enabled):
+        local_window_ctx = {
+            "spec": spec.local_model_window,
+            "shape": state["shape"],
+            "dh": state["dh"],
+            "dt": state["dt"],
+            "nt": state["nt"],
+            "solver_cache": state.setdefault("local_solver_cache", {}),
+        }
+    return local_window_ctx
+
+
+def _hold_model_constraints(spec, state, required_names, _pin_mask, water) -> None:
+    """After an optimizer step: clamp the models to ``model_bounds``, re-stamp
+    the pinned water and refresh the stored vp from the reparam network."""
+    import torch
+
+    # In reparam mode the network's render-time clamp already
+    # enforces vp bounds; only clamp the non-reparam tensors.
+    reparam_skip = {"vp"} if state.get("reparam_net") is not None else set()
+    _apply_bounds(state["inv_by_name"], spec.model_bounds, skip_names=reparam_skip)
+    # water: pin holds water.velocity through every step (the
+    # zeroed gradient already keeps Adam off it; this also undoes
+    # a bounds clamp or any other optimizer drift).
+    if _pin_mask is not None:
+        stamp_water_(state["inv_by_name"]["vp"], _pin_mask,
+                     water.velocity)
+    # Refresh inv_by_name["vp"] from the network so snapshots /
+    # checkpoints save the actual current rendered velocity.
+    if state.get("reparam_net") is not None:
+        with torch.no_grad():
+            rendered = state["reparam_net"]().detach()
+        state["inv_by_name"]["vp"] = rendered
+        state["inv_in_order"] = [
+            rendered if n == "vp" else state["inv_by_name"][n]
+            for n in required_names
+        ]
+
+
+def _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
+                              total_epochs, progress, dist_info) -> None:
+    """Write the models (and the illumination) of this epoch on the
+    ``show_every`` cadence and at the last epoch. Rank 0 only."""
+    snapshot_now = (epoch_global % spec.show_every == 0
+                    or epoch_global == total_epochs - 1)
+    if snapshot_now and dist_info.is_root:
+        for name, t in state["inv_by_name"].items():
+            snap_path = snapshots_dir / f"{name}_epoch_{epoch_global:04d}.npy"
+            np.save(snap_path, t.detach().cpu().numpy())
+            progress.snapshot(epoch_global, snap_path, name=name)
+        if spec.save_illumination:
+            _save_illumination(state["solver"], snapshots_dir, epoch_global)
+
+
+def _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
+                               stage_idx, dist_info) -> None:
+    """Write ``checkpoint.pt`` for the epoch just completed. Rank 0 only."""
+    import torch
+
+    if dist_info.is_root:
+        _save_checkpoint(task_dir, {
+            "epoch": epoch_global,
+            "models": {name: t.detach().cpu().clone()
+                       for name, t in state["inv_by_name"].items()},
+            "optimizer": state["optimizer"].state_dict(),
+            "scheduler": scheduler.state_dict() if scheduler is not None else None,
+            "losses": losses,
+            "torch_rng": torch.get_rng_state(),
+            "numpy_rng": np.random.get_state(),
+            **_stage_checkpoint_fields(state, stage_idx),
+        })
+
+
+def _write_final_outputs(spec, out_dir, qc_dir, inv_by_name, init_models,
+                             losses, stage_epoch_boundaries, dist_info):
+    """Write the inverted models, the loss curve and the final QC products
+    (rank 0 only); returns the artifact paths."""
+    artifacts: list[Path] = []
+    if dist_info.is_root:
+        for name, t in inv_by_name.items():
+            p = out_dir / f"inverted_{name}.npy"
+            np.save(p, t.detach().cpu().numpy())
+            artifacts.append(p)
+        # The starting models were written at run start; list them as
+        # artifacts so `sweep-tasks tasks status` reports them too.
+        for _ref in init_models:
+            _ip = out_dir / f"initial_{_ref.name}.npy"
+            if _ip.exists():
+                artifacts.append(_ip)
+        loss_path = out_dir / "loss.npy"
+        np.save(loss_path, np.array(losses, dtype=np.float64))
+        artifacts.append(loss_path)
+        try:
+            artifacts.append(_plot_loss_curve(losses, out_dir / "loss.png", title="FWI Loss"))
+        except Exception as plot_err:  # noqa: BLE001
+            print(f"[fwi] loss plot skipped: {plot_err}")
+        # QC final products (loss curve with stage shading etc.)
+        if spec.qc is not None:
+            try:
+                from sweepx.tasks.qc import save_final_qc
+                final_qc = save_final_qc(
+                    qc_spec=spec.qc, qc_dir=qc_dir, losses=losses,
+                    stage_epoch_boundaries=stage_epoch_boundaries,
+                )
+                artifacts.extend(final_qc)
+            except Exception as qc_err:  # noqa: BLE001
+                print(f"[fwi] final QC skipped: {qc_err}")
+    return artifacts
+
+
 class FWIRunnerMixin:
     def _run_fwi(self, spec: FWISpec, task_dir: Path):
         # ---- FWI path dispatch -------------------------------------------
@@ -333,33 +1170,12 @@ class FWIRunnerMixin:
         #    Gap 1: when data_plan.dt_target_s is set, the obs gets resampled
         #    to that dt — so the solver must run at the same dt or syn/obs
         #    will mismatch. Auto-sync here (preserves total time = dt * nt).
-        effective_dt = float(spec.time.dt)
-        effective_nt = int(spec.time.nt)
-        if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
-            target_dt = float(spec.data_plan.dt_target_s)
-            if abs(target_dt - effective_dt) > 1e-12:
-                new_nt = int(round(effective_dt * effective_nt / target_dt))
-                if dist_info.is_root:
-                    print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
-                          f"solver: dt {effective_dt} -> {target_dt}, nt "
-                          f"{effective_nt} -> {new_nt}")
-                effective_dt = target_dt
-                effective_nt = new_nt
+        effective_dt, effective_nt = _solver_time_axis(spec, dist_info)
         # Register the solver dt so the cc_traveltime misfit reports the shift in
         # seconds (no-op for every other loss kind).
         set_loss_dt(effective_dt)
 
-        # CFL pre-check from the init_model vmax (cheap mmap peek).
-        try:
-            ref = init_models[0]
-            if ref.constant is not None:
-                vmax_estimate = float(ref.constant)
-            else:
-                vmax_estimate = float(_model_array(ref, mmap=True).max())
-            if vmax_estimate > 0 and dist_info.is_root:
-                _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
-        except FileNotFoundError:
-            pass
+        _cfl_precheck(spec, init_models, effective_dt, dist_info)
 
         solver = _build_solver(
             spec.physics, spec.backend, shape, spec.grid.dh, effective_dt, effective_nt, dev
@@ -382,67 +1198,15 @@ class FWIRunnerMixin:
         model_plan_cropped: dict | None = None
         model_plan_keep: "np.ndarray | None" = None
         if _obs_plan_mat:
-            from sweepx.tasks.plan_materialize import materialize_plan_dataset
-            _mat = materialize_plan_dataset(
-                spec, init_models,
-                effective_dt=effective_dt, effective_nt=effective_nt,
-                source_delay_s=_get_wavelet_source_delay_s(spec.wavelet),
-                verbose=dist_info.is_root,
-            )
-            sources = _mat["sources"]
-            receivers = _mat["receivers"]
-            obs = torch.from_numpy(_mat["obs"])
-            shape = tuple(_mat["shape"])
-            model_plan_cropped = _mat["cropped_models"] or None
-            crop_box = _mat.get("crop_box")
-            nshots = int(_mat["nshots"])
-            # Rebuild solver at the materialised (cropped) grid.
-            solver = _build_solver(
-                spec.physics, spec.backend, shape, spec.grid.dh,
-                effective_dt, effective_nt, dev,
-            )
-            # Mark obs as already at solver dt so the pristine_dt detector
-            # below does not schedule a redundant per-stage resample.
-            segy_cache["__materialized_plan__"] = {"dt_s": float(_mat["native_dt"])}
-            if dist_info.is_root:
-                print(f"[fwi] obs.plan materialised (single-source): "
-                      f"nshots={nshots} nrec={_mat['nrec']} shape={shape}")
+            (_mat, sources, receivers, obs, shape, model_plan_cropped, crop_box,
+             nshots, solver) = _materialized_plan_dataset(
+                spec, init_models, effective_dt, effective_nt, segy_cache, dev,
+                dist_info)
         else:
-            sources, receivers = _build_geometry_2d(
-                spec.geometry, shape, dh=spec.grid.dh, segy_cache=segy_cache,
-                topography=spec.physics.topography,
-            )
-            nshots = int(sources.shape[0])
-
-            # 3c) Gap 2 — apply model_plan if set: crop every loaded model array,
-            # drop out-of-window sources, rebase geometry indices to the crop.
-            if spec.model_plan is not None:
-                loaded_originals = []
-                for ref in init_models:
-                    if ref.constant is not None:
-                        loaded_originals.append(
-                            (ref.name, np.full(tuple(ref.shape), float(ref.constant), dtype=np.float32))
-                        )
-                    else:
-                        loaded_originals.append(
-                            (ref.name, _model_array(ref))
-                        )
-                model_plan_cropped, sources, receivers, model_plan_keep = _apply_model_plan_to_fwi(
-                    spec, loaded_originals, sources, receivers, spec.grid.dh,
-                )
-                crop_box = _model_plan_crop_box(spec, native_shape, spec.grid.dh)
-                new_shape = next(iter(model_plan_cropped.values())).shape
-                if dist_info.is_root:
-                    print(f"[model_plan] vp shape {shape} -> {new_shape}, "
-                          f"sources kept: {int((model_plan_keep is None) or model_plan_keep.sum())}"
-                          f"/{nshots}")
-                shape = tuple(new_shape)
-                nshots = int(sources.shape[0])
-                # Rebuild solver at the cropped grid.
-                solver = _build_solver(
-                    spec.physics, spec.backend, shape, spec.grid.dh,
-                    effective_dt, effective_nt, dev,
-                )
+            (sources, receivers, nshots, shape, solver, model_plan_cropped,
+             model_plan_keep, crop_box) = _geometry_with_model_plan(
+                spec, init_models, shape, native_shape, solver, segy_cache,
+                effective_dt, effective_nt, dev, dist_info)
 
         # 4) Build inv_tensors (ordered to match equation.MODEL_SPECS).
         inv_in_order, inv_by_name, required_names = _build_inv_tensors(
@@ -458,20 +1222,8 @@ class FWIRunnerMixin:
 
         # 4a) The water layer (`water:`), on the inversion's own frame: the
         # starting model's grid, cropped like the models were.
-        water = WaterRegion.from_task(spec, native_shape, float(spec.grid.dh))
-        if water is not None:
-            if crop_box is not None:
-                water = water.cropped(*crop_box)
-            if tuple(water.frame_shape) != tuple(shape):
-                raise ValueError(
-                    f"water: the model grid is {tuple(shape)} but the water "
-                    f"frame is {tuple(water.frame_shape)}")
-            if "vp" not in inv_by_name:
-                raise ValueError(
-                    f"water: holds `vp` at water.velocity, but this equation "
-                    f"inverts {required_names}")
-            if dist_info.is_root:
-                print(f"[fwi] water: {water.describe()}")
+        water = _inversion_water(spec, native_shape, crop_box, shape, inv_by_name,
+                                 required_names, dist_info)
 
         # 4b) Optional NN reparameterization of vp (sweepx.nn).
         # When active, vp is rendered each forward by a hash-encoded SIREN
@@ -479,35 +1231,9 @@ class FWIRunnerMixin:
         # tensor in inv_by_name is repurposed as a buffer holding the
         # current rendered vp (refreshed after each optimizer step) so
         # snapshots / checkpoints see the right values.
-        reparam_net = None
-        pristine_base_vp = None
-        if spec.reparam is not None and "vp" in inv_by_name:
-            # The network renders water.velocity in the water from its first
-            # render on; in reset_each_stage mode each stage entry drops that
-            # pin again and re-bakes the base (_prepare_stage).
-            _wm0 = (torch.from_numpy(water.mask_on_grid(shape, float(spec.grid.dh)))
-                    if water is not None else None)
-            reparam_net = _build_reparam_net(
-                spec.reparam, inv_by_name["vp"], _effective_bound(spec.model_bounds, "vp"),
-                water_mask=_wm0,
-                water_vp=(water.velocity if water is not None else 1500.0),
-            )
-            # Keep the pristine base around for stage transitions — at each
-            # new stage we bilinear-resample THIS to the new shape and feed
-            # the network. The network's learned parameters carry over.
-            pristine_base_vp = inv_by_name["vp"].detach().clone()
-            # Replace inv_by_name["vp"] with the rendered velocity — and
-            # turn off requires_grad on it so the optimizer never sees it.
-            with torch.no_grad():
-                rendered = reparam_net().detach()
-            inv_by_name["vp"] = rendered
-            inv_in_order = [
-                rendered if n == "vp" else inv_by_name[n] for n in required_names
-            ]
-            if dist_info.is_root:
-                n_params = sum(p.numel() for p in reparam_net.parameters())
-                print(f"[fwi] reparam=velocity_inr  net_params={n_params:,}  "
-                      f"lr={spec.reparam.lr:.3e}  hash_enabled={spec.reparam.hash.enabled}")
+        reparam_net, pristine_base_vp, inv_in_order = _build_vp_reparam(
+            spec, inv_by_name, inv_in_order, required_names, water, shape,
+            dist_info)
 
         # 5) Generate or load obs. Every rank does this independently (deterministic).
         # When model_plan dropped shots, the obs loader still produces the
@@ -515,85 +1241,17 @@ class FWIRunnerMixin:
         # crop). Generate obs at the original nshots first, then mask.
         # (The obs.plan single-source path already produced ``obs`` above.)
         if not _obs_plan_mat:
-            if model_plan_keep is not None and (
-                spec.obs.npy_path is not None or spec.obs.segy is not None
-                or spec.obs.segy_index is not None
-            ):
-                original_nshots = int(model_plan_keep.size)
-                obs = self._fwi_generate_obs(
-                    spec, equation_cls, solver, wavelet,
-                    sources, receivers, shape, dev, original_nshots,
-                    segy_cache=segy_cache,
-                )
-                obs = obs[model_plan_keep]
-            else:
-                obs = self._fwi_generate_obs(
-                    spec, equation_cls, solver, wavelet,
-                    sources, receivers, shape, dev, nshots,
-                    segy_cache=segy_cache,
-                )
-
-            # 5b) Apply data_plan (and reject unimplemented model_plan) — see
-            # _apply_data_plan_to_fwi for the supported subset. Updates
-            # `nshots` if shot subsetting kicked in.
-            sources, receivers, obs = _apply_data_plan_to_fwi(
-                spec, sources, receivers, obs, spec.grid.dh, spec.time.dt, spec.time.nt, dev,
-            )
-            nshots = int(sources.shape[0])
+            sources, receivers, obs, nshots = self._load_static_obs(
+                spec, equation_cls, solver, wavelet, sources, receivers, shape,
+                dev, nshots, model_plan_keep, segy_cache)
 
         # 6) Optimizer. The LR scheduler is bound at each stage entry in the
         # stage loop (_bind_stage_scheduler): one schedule over the whole run,
         # on whichever optimizer the stage steps.
         total_epochs = (sum(s.epochs for s in spec.stages)
                         if spec.stages else int(spec.epochs))
-        if reparam_net is not None:
-            # In reparam mode the optimizer trains the network's parameters,
-            # not the vp tensor. The top-level optimizer.lr is meaningful
-            # for grid-FWI (~25) but completely wrong for SIREN/hash params
-            # (~1e-4); we use spec.reparam.lr instead. The kind/betas/eps
-            # still come from spec.optimizer.
-            optimizer = _build_reparam_optimizer(
-                spec.optimizer, reparam_net.parameters(), float(spec.reparam.lr),
-            )
-            # Restoring only the network weights is not equivalent to a
-            # continuous run, so a missing state file raises rather than
-            # silently leaving a zero state -- that reads as "resumed, and the
-            # mismatch is something else".
-            _iof = getattr(spec.reparam, "init_optimizer_from", None)
-            if _iof:
-                from pathlib import Path as _P
-                if str(_iof) == "auto":
-                    _if = getattr(spec.reparam, "init_from", None)
-                    if not _if:
-                        raise ValueError(
-                            "reparam.init_optimizer_from='auto' needs "
-                            "reparam.init_from set as well -- it is derived "
-                            "from that path")
-                    _op = _P(str(_if).replace("reparam_net_iter", "optim_iter"))
-                    if _op == _P(str(_if)):
-                        _op = _P(str(_if)).with_name("optim.pt")
-                else:
-                    _op = _P(str(_iof))
-                if not _op.exists():
-                    raise FileNotFoundError(
-                        f"reparam.init_optimizer_from -> {_op} does not exist. "
-                        "Without Adam's moments a resume is not equivalent to a "
-                        "continuous run (the first dozen steps take a completely "
-                        "different step scale), so this refuses to continue "
-                        "silently. Either provide the file or set "
-                        "init_optimizer_from to null.")
-                _sd = torch.load(str(_op), map_location="cpu", weights_only=False)
-                _os = (_sd["optimizer"]
-                       if isinstance(_sd, dict) and "optimizer" in _sd else _sd)
-                optimizer.load_state_dict(_os)
-                _st = _os.get("state", {})
-                _step = next((float(v["step"]) for v in _st.values()
-                              if "step" in v), None)
-                print(f"[reparam] init_optimizer_from: Adam state <- {_op} "
-                      f"(tensors={len(_st)}, step={_step})", flush=True)
-        else:
-            optimizer = _build_optimizer(spec.optimizer, inv_by_name, required_names,
-                                         model_bounds=spec.model_bounds)
+        optimizer = _build_fwi_optimizer(spec, reparam_net, inv_by_name,
+                                         required_names)
         scheduler = None
         initial_lrs = _remember_initial_lrs(optimizer)
 
@@ -604,22 +1262,7 @@ class FWIRunnerMixin:
         # (high-wavenumber speckle). Build it here and thread it into
         # _fwi_train_step so conventional FWI matches the encoded run's
         # regularisation.
-        tv_prior = None
-        smooth_weight = 0.0
-        _smooth_spec = getattr(spec, "smooth_regularization", None)
-        if _smooth_spec is not None and float(_smooth_spec.weight) > 0.0:
-            from sweepx.nn import TVPrior
-            tv_prior = TVPrior(
-                order=_smooth_spec.order,
-                x_weight=float(_smooth_spec.x_weight),
-                y_weight=float(_smooth_spec.y_weight),
-                z_weight=float(_smooth_spec.z_weight),
-                velocity_scale_m_s=float(_smooth_spec.velocity_scale_m_s),
-            )
-            smooth_weight = float(_smooth_spec.weight)
-            if dist_info.is_root:
-                print(f"[fwi] smooth_regularization (TVPrior) ON: "
-                      f"weight={smooth_weight:.2e} order={_smooth_spec.order}")
+        tv_prior, smooth_weight = _build_tv_prior(spec, dist_info)
 
         # Plug-and-play DDPM diffusion prior (sweepx.nn). Built once here and
         # threaded into _fwi_train_step, mirroring tv_prior: a scalar
@@ -627,49 +1270,14 @@ class FWIRunnerMixin:
         # onto the data gradient before the optimizer step. RED is deterministic
         # (DiffPIR/DDIM) so it is DDP-safe added post all-reduce; SDS is reseeded
         # identically per rank. Applied every ``every`` steps from ``start_band``.
-        diff_prior = None
-        diff_weight = 0.0
-        diff_weight_mode = "relative"
-        diff_kind = "red"
-        diff_every = 1
-        diff_start_band = 0
-        diff_sds_t = (0.02, 0.5)
-        _diff_spec = getattr(spec, "diffusion_prior", None)
-        if _diff_spec is not None and getattr(_diff_spec, "enabled", True) \
-                and float(_diff_spec.weight) > 0.0:
-            from sweepx.nn.diffusion import DiffusionVelocityPrior
-            diff_prior = DiffusionVelocityPrior(
-                ckpt_path=str(_diff_spec.ckpt_path), device=str(dev),
-                mode=_diff_spec.mode, strength=float(_diff_spec.strength),
-                ddim_steps=int(_diff_spec.ddim_steps), patch=int(_diff_spec.patch),
-                stride=int(_diff_spec.stride), vmin=_diff_spec.vmin,
-                vmax=_diff_spec.vmax, use_ema=bool(_diff_spec.use_ema),
-            )
-            diff_weight = float(_diff_spec.weight)
-            diff_weight_mode = _diff_spec.weight_mode
-            diff_kind = _diff_spec.kind
-            diff_every = int(_diff_spec.every)
-            diff_start_band = int(_diff_spec.start_band)
-            diff_sds_t = (float(_diff_spec.sds_t_lo), float(_diff_spec.sds_t_hi))
-            if dist_info.is_root:
-                print(f"[fwi] diffusion_prior ({diff_kind}, {diff_weight_mode}) ON: "
-                      f"weight={diff_weight:.3g} mode={_diff_spec.mode} "
-                      f"strength={_diff_spec.strength} every={diff_every} "
-                      f"start_band={diff_start_band} "
-                      f"vmin={diff_prior.vmin:.0f} vmax={diff_prior.vmax:.0f} "
-                      f"ckpt={_diff_spec.ckpt_path.name}")
+        (diff_prior, diff_weight, diff_weight_mode, diff_kind, diff_every,
+         diff_start_band, diff_sds_t) = _build_diffusion_prior(spec, dev, dist_info)
 
         # Gaussian gradient smoothers (tomographic preconditioner), one per
         # smoothed grid model with its own block: built once as separable 1-D
         # kernels, applied on the epochs that block's ``every`` divides (the
         # schema refuses grad_smooth with reparam and L-BFGS).
-        _gsmooth = {}         # model name -> (smoother, every)
-        for _name, _gs in _grad_smooth_blocks(spec.grad_smooth, required_names).items():
-            _gsmooth[_name] = (_build_grad_smoother(_gs, dev), int(_gs.every))
-            if dist_info.is_root:
-                print(f"[fwi] grad_smooth (Gaussian) ON for {_name}: sigma_z="
-                      f"{_gs.sigma_z_cells} sigma_x={_gs.sigma_x_cells} "
-                      f"sigma_y={_gs.sigma_y_cells} every={_gs.every}")
+        _gsmooth = _build_grad_smoothers(spec, required_names, dev, dist_info)
 
         # 7) Resume from checkpoint if requested. Rank 0 loads + broadcasts state.
         # Two modes:
@@ -680,25 +1288,9 @@ class FWIRunnerMixin:
         #     Silent no-op when no checkpoint is found.
         # The models, network and optimizer are restored onto the checkpoint's
         # stage grid once the stage state exists (_restore_stage_state below).
-        losses: list[float] = []
-        start_epoch = 0
-        resume_src: str | None = None
+        ckpt, losses, start_epoch, resume_src = _load_resume_checkpoint(
+            spec, task_dir, dist_info)
         resume_lrs: list | None = None
-        ckpt = None
-        if spec.resume_from:
-            resume_src = spec.resume_from
-            ckpt_dir = Path(spec.output_dir).expanduser() / spec.resume_from
-        elif spec.resume and (task_dir / "checkpoint.pt").exists():
-            resume_src = task_dir.name
-            ckpt_dir = task_dir
-        else:
-            ckpt_dir = None
-        if ckpt_dir is not None:
-            if dist_info.is_root:
-                ckpt = _load_checkpoint(ckpt_dir)
-            ckpt = _dist.broadcast_object(ckpt, dist_info, src=0)
-            losses = list(ckpt.get("losses", []))
-            start_epoch = int(ckpt["epoch"]) + 1
 
         # 8) Multi-stage training loop.
         stages = _normalise_stage_list(spec)
@@ -731,41 +1323,8 @@ class FWIRunnerMixin:
         # Canonical layout for both backends: (nshots, nt, nrec[, nfield]).
         # 4-D shapes carry the trailing channel; 3-D obs lacks it (rare,
         # e.g. user-supplied npy without channel axis).
-        from sweepx.io.geometry import PhysicalGeometry
-        pristine_time_axis = -3 if obs.ndim >= 4 else -2
-        pristine_recv_axis = -2 if obs.ndim >= 4 else -1
-        pristine_obs_np = (obs.detach().cpu().numpy() if isinstance(obs, torch.Tensor)
-                           else np.asarray(obs))
-        # Multi-rank memory share: when the runner is torchrun-launched
-        # (world_size > 1), every rank otherwise holds its own ~per-shot
-        # × per-trace × nt float32 copy of pristine_obs_np (no slicing
-        # at this point). For Viking-scale 2-D obs this is ~2 GB/rank ×
-        # 8 ranks = 16 GB JUST for the pristine snapshot, plus transient
-        # bandpass/resample doubles during stage transitions, easily
-        # OOMs at finer stages. Mitigate by writing the snapshot once
-        # (rank 0) to a tmpfile under /dev/shm and re-opening it via
-        # ``np.load(..., mmap_mode='r')`` everywhere — Linux shares the
-        # file's pages across processes through the page cache, so the
-        # per-rank RSS attribution stays tiny.
-        if dist_info.is_distributed and pristine_obs_np.nbytes > 64 * 1024 * 1024:
-            import os
-            import tempfile
-
-            jid = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
-            shm_dir = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
-            shared_path = shm_dir / f"sweep_tasks_pristine_obs_{jid}.npy"
-            if dist_info.is_root:
-                np.save(shared_path, pristine_obs_np)
-            _dist.barrier(dist_info)
-            try:
-                pristine_obs_np = np.load(shared_path, mmap_mode="r")
-                if dist_info.is_root:
-                    print(f"[fwi] pristine_obs_np ({pristine_obs_np.nbytes / (1<<30):.2f} GB) "
-                          f"shared via {shared_path} (mmap'd by every rank)")
-            except Exception as err:  # noqa: BLE001
-                if dist_info.is_root:
-                    print(f"[fwi] pristine_obs_np shared-mmap fallback "
-                          f"failed ({err}); each rank keeps its own copy.")
+        pristine_obs_np, pristine_time_axis, pristine_recv_axis = (
+            _pristine_obs_snapshot(obs, dist_info))
         # Pristine physical geometry: when SEG-Y was loaded, prefer the
         # ORIGINAL un-rounded physical positions (in meters from SEG-Y
         # headers) over the dh-quantized versions. This is critical for
@@ -773,34 +1332,9 @@ class FWIRunnerMixin:
         # ``pg.to_grid(new_dh)`` to use the original 25 m spacing — not
         # 75 m-quantized positions which would collapse identically at
         # every dh ≥ initial.
-        pristine_physical_geom = None
-        seg_geom_kinds = ("from_segy_headers", "from_segy_index")
-        if getattr(spec.geometry, "kind", None) in seg_geom_kinds and segy_cache:
-            # The geometry resolver populated segy_cache; grab the payload
-            # back and use its original physical_geometry (un-rounded).
-            for payload in segy_cache.values():
-                pg_orig = payload.get("physical_geometry") if isinstance(payload, dict) else None
-                if pg_orig is not None and hasattr(pg_orig, "sources_xyz_m"):
-                    pristine_physical_geom = PhysicalGeometry(
-                        sources_xyz_m=np.asarray(pg_orig.sources_xyz_m, dtype="float64"),
-                        receivers_xyz_m=np.asarray(pg_orig.receivers_xyz_m, dtype="float64"),
-                        dt=effective_dt, nt=effective_nt,
-                    )
-                    break
-        if pristine_physical_geom is None and _obs_plan_mat:
-            # Same for obs.plan: the materialised indices are rounded to the
-            # native grid, and re-snapping those at a coarser dh puts shots on
-            # half cells and merges neighbours (25 m from 12.5 m: 1001 -> 503).
-            pristine_physical_geom = PhysicalGeometry(
-                sources_xyz_m=_mat["sources_m"], receivers_xyz_m=_mat["receivers_m"],
-                dt=effective_dt, nt=effective_nt,
-            )
-        if pristine_physical_geom is None:
-            pristine_physical_geom = PhysicalGeometry(
-                sources_xyz_m=sources.astype("float64") * float(spec.grid.dh),
-                receivers_xyz_m=receivers.astype("float64") * float(spec.grid.dh),
-                dt=effective_dt, nt=effective_nt,
-            )
+        pristine_physical_geom = _pristine_physical_geometry(
+            spec, segy_cache, _mat if _obs_plan_mat else None, sources,
+            receivers, effective_dt, effective_nt)
 
         # ``pristine_dt`` is the sampling interval of the obs we just snapped
         # — NOT the solver's dt. For SEG-Y obs the runner did NOT resample
@@ -811,21 +1345,7 @@ class FWIRunnerMixin:
         # smears the trace via fake up-sampling. ``data_plan.dt_target_s``
         # already resampled the obs to ``effective_dt`` upstream, so in
         # that path we keep the effective_dt label.
-        obs_native_dt = float(effective_dt)
-        if (spec.data_plan is None or spec.data_plan.dt_target_s is None) and (
-            (getattr(spec.obs, "segy", None) is not None
-             or getattr(spec.obs, "segy_index", None) is not None
-             or getattr(spec.obs, "plan", None) is not None)
-        ) and segy_cache:
-            for payload in segy_cache.values():
-                if isinstance(payload, dict) and "dt_s" in payload:
-                    obs_native_dt = float(payload["dt_s"])
-                    break
-            if abs(obs_native_dt - float(effective_dt)) > 1e-12 and dist_info.is_root:
-                print(f"[fwi] obs native dt={obs_native_dt}s differs from solver "
-                      f"dt={effective_dt}s; pristine_dt set to SEG-Y native so "
-                      f"per-stage resample lines up. Set spec.data_plan.dt_target_s "
-                      f"to force an upfront resample.")
+        obs_native_dt = _obs_native_dt(spec, segy_cache, effective_dt, dist_info)
 
         # Per-stage mutable state. Seeded with the post-step-7 baseline.
         # Per-stage helpers consult / mutate this dict; everything the
@@ -953,17 +1473,7 @@ class FWIRunnerMixin:
             # Build the per-batch local-window context once per stage and
             # pass it through; the chunk dispatcher inside _fwi_train_step
             # uses it to compute fresh windows + cached solvers per chunk.
-            local_window_ctx = None
-            if (spec.local_model_window is not None
-                    and spec.local_model_window.enabled):
-                local_window_ctx = {
-                    "spec": spec.local_model_window,
-                    "shape": state["shape"],
-                    "dh": state["dh"],
-                    "dt": state["dt"],
-                    "nt": state["nt"],
-                    "solver_cache": state.setdefault("local_solver_cache", {}),
-                }
+            local_window_ctx = _stage_local_window_ctx(spec, state)
             # Per-stage syn bandpass: matches obs's per-stage bandpass so the
             # loss compares like-for-like. fwi_workflow-dev does the same via
             # ``_apply_torch_filter`` on syn (sweep_fwi.py:1040). When the
@@ -1051,40 +1561,14 @@ class FWIRunnerMixin:
                 step_lr = optimizer_lr(state["optimizer"])
                 if scheduler is not None:
                     scheduler.step()
-                # In reparam mode the network's render-time clamp already
-                # enforces vp bounds; only clamp the non-reparam tensors.
-                reparam_skip = {"vp"} if state.get("reparam_net") is not None else set()
-                _apply_bounds(state["inv_by_name"], spec.model_bounds, skip_names=reparam_skip)
-                # water: pin holds water.velocity through every step (the
-                # zeroed gradient already keeps Adam off it; this also undoes
-                # a bounds clamp or any other optimizer drift).
-                if _pin_mask is not None:
-                    stamp_water_(state["inv_by_name"]["vp"], _pin_mask,
-                                 water.velocity)
-                # Refresh inv_by_name["vp"] from the network so snapshots /
-                # checkpoints save the actual current rendered velocity.
-                if state.get("reparam_net") is not None:
-                    with torch.no_grad():
-                        rendered = state["reparam_net"]().detach()
-                    state["inv_by_name"]["vp"] = rendered
-                    state["inv_in_order"] = [
-                        rendered if n == "vp" else state["inv_by_name"][n]
-                        for n in required_names
-                    ]
+                _hold_model_constraints(spec, state, required_names, _pin_mask, water)
                 if dist_info.is_root:
                     print(f"[fwi] stage {stage_idx} epoch {epoch_global:04d} loss={loss_value:.6e}")
                 progress.event("iter", stage=stage_idx, epoch=epoch_global,
                                loss=loss_value, lr=step_lr)
 
-                snapshot_now = (epoch_global % spec.show_every == 0
-                                or epoch_global == total_epochs - 1)
-                if snapshot_now and dist_info.is_root:
-                    for name, t in state["inv_by_name"].items():
-                        snap_path = snapshots_dir / f"{name}_epoch_{epoch_global:04d}.npy"
-                        np.save(snap_path, t.detach().cpu().numpy())
-                        progress.snapshot(epoch_global, snap_path, name=name)
-                    if spec.save_illumination:
-                        _save_illumination(state["solver"], snapshots_dir, epoch_global)
+                _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
+                                      total_epochs, progress, dist_info)
 
                 # QC artefacts (vp / Δvp / gradient / shot gather) — only
                 # at the configured cadence and only on the rank 0 process.
@@ -1097,18 +1581,8 @@ class FWIRunnerMixin:
                         epoch=epoch_global, dev=dev,
                     )
 
-                if dist_info.is_root:
-                    _save_checkpoint(task_dir, {
-                        "epoch": epoch_global,
-                        "models": {name: t.detach().cpu().clone()
-                                   for name, t in state["inv_by_name"].items()},
-                        "optimizer": state["optimizer"].state_dict(),
-                        "scheduler": scheduler.state_dict() if scheduler is not None else None,
-                        "losses": losses,
-                        "torch_rng": torch.get_rng_state(),
-                        "numpy_rng": np.random.get_state(),
-                        **_stage_checkpoint_fields(state, stage_idx),
-                    })
+                _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
+                                       stage_idx, dist_info)
                 # Honor graceful-stop request now that the checkpoint for the
                 # just-completed epoch is on disk. The next ``sweep-tasks run``
                 # with ``resume: true`` will pick up at epoch_global + 1.
@@ -1136,36 +1610,9 @@ class FWIRunnerMixin:
         receivers = state["receivers"]
 
         # 9) Final outputs (rank 0 only).
-        artifacts: list[Path] = []
-        if dist_info.is_root:
-            for name, t in inv_by_name.items():
-                p = out_dir / f"inverted_{name}.npy"
-                np.save(p, t.detach().cpu().numpy())
-                artifacts.append(p)
-            # The starting models were written at run start; list them as
-            # artifacts so `sweep-tasks tasks status` reports them too.
-            for _ref in init_models:
-                _ip = out_dir / f"initial_{_ref.name}.npy"
-                if _ip.exists():
-                    artifacts.append(_ip)
-            loss_path = out_dir / "loss.npy"
-            np.save(loss_path, np.array(losses, dtype=np.float64))
-            artifacts.append(loss_path)
-            try:
-                artifacts.append(_plot_loss_curve(losses, out_dir / "loss.png", title="FWI Loss"))
-            except Exception as plot_err:  # noqa: BLE001
-                print(f"[fwi] loss plot skipped: {plot_err}")
-            # QC final products (loss curve with stage shading etc.)
-            if spec.qc is not None:
-                try:
-                    from sweepx.tasks.qc import save_final_qc
-                    final_qc = save_final_qc(
-                        qc_spec=spec.qc, qc_dir=qc_dir, losses=losses,
-                        stage_epoch_boundaries=stage_epoch_boundaries,
-                    )
-                    artifacts.extend(final_qc)
-                except Exception as qc_err:  # noqa: BLE001
-                    print(f"[fwi] final QC skipped: {qc_err}")
+        artifacts = _write_final_outputs(
+            spec, out_dir, qc_dir, inv_by_name, init_models, losses,
+            stage_epoch_boundaries, dist_info)
         _dist.barrier(dist_info)
 
         summary = {
@@ -1621,182 +2068,34 @@ class FWIRunnerMixin:
         it. ``None`` = nothing frozen.
         """
 
-        import torch
-
         from sweepx.tasks.runtime import distributed as _dist
 
         if dist_info is None:
             dist_info = getattr(self, "_dist", None) or _dist.init_distributed_if_needed()
 
-        global_batchsize = min(
-            int(stage_batchsize) if stage_batchsize is not None else int(spec.batchsize),
-            nshots,
-        )
-        if spec.optimizer.kind == "lbfgs" and global_batchsize < nshots:
-            raise ValueError(
-                f"L-BFGS builds its curvature from successive gradients of one misfit, "
-                f"but a batch of {global_batchsize} of the {nshots} shots is a new misfit "
-                f"every epoch, which sends the model to unphysical velocities. Set "
-                f"batchsize to {nshots}, or use adam / sgd for shot batches.")
-
-        # Rank 0 picks the global shot indices, then broadcasts.
-        if dist_info.is_root:
-            shot_idx_global = np.random.choice(nshots, size=global_batchsize, replace=False)
-        else:
-            shot_idx_global = None
-        shot_idx_global = _dist.broadcast_shot_indices(
-            shot_idx_global, global_batchsize, dist_info, src=0
-        )
-
-        local_shots = _dist.split_for_rank(shot_idx_global, dist_info)
-        chunk_size = spec.train_shot_batchsize or max(len(local_shots), 1)
-        if len(local_shots) > 0:
-            chunks = [local_shots[i:i + chunk_size]
-                      for i in range(0, len(local_shots), chunk_size)]
-        else:
-            chunks = []
-
-        # Global element count used for loss normalisation. Pulled from a sample
-        # obs slice so any inferred dimension (nt, nrec) stays in sync.
-        sample = obs[:1]
-        per_shot_numel = int(sample.numel())
-        global_norm = float(per_shot_numel * global_batchsize)
+        global_batchsize, chunks = _step_shot_chunks(
+            spec, nshots, stage_batchsize, dist_info)
         data_mask = self._get_data_mask(spec, obs, dev)
-        if data_mask is not None and not _MASK_WINDOW_TRACE_COSINE(spec):
-            # Pointwise misfits lose the muted samples from the sum, so the norm
-            # must shrink by the kept fraction. NOT so for windowed trace_cosine:
-            # its per-trace value is broadcast over ALL nt samples regardless of
-            # the mask, so the sum keeps its full-length scale and shrinking the
-            # norm would inflate the reported loss by 1/mask.mean().
-            global_norm = float(global_norm * max(float(data_mask.float().mean()), 1.0e-6))
-
-        # Per-chunk forward input. In reparam mode we render a fresh vp
-        # each chunk so the autograd graph from solver -> loss -> backward
-        # flows into the network's parameters. The other inv tensors (if
-        # any) pass through unchanged.
-        def _models_for_chunk():
-            if reparam_net is None:
-                return inv_in_order
-            rendered = reparam_net()
-            return [
-                rendered if name == "vp" else inv_by_name[name]
-                for name in [m for m in inv_by_name]
-            ] if len(inv_by_name) > 1 else [rendered]
-
-        # Per-chunk local-window dispatcher. When ``local_window_ctx`` is
-        # set, each chunk gets a (z0, z1, x0, x1) crop of the model + a
-        # shape-keyed cached solver + window-local geometry indices.
-        # Otherwise we fall back to the full-model path (above).
-        def _chunk_inputs(chunk_idx):
-            chunk_src = sources[chunk_idx]
-            chunk_rec = receivers[chunk_idx]
-            if local_window_ctx is None:
-                return _models_for_chunk(), solver, chunk_src, chunk_rec
-            win_spec = local_window_ctx["spec"]
-            full_shape = local_window_ctx["shape"]
-            dh = local_window_ctx["dh"]
-            window = _compute_local_window(
-                chunk_src, chunk_rec, full_shape, dh, win_spec,
-            )
-            if len(window) == 4:
-                z0, z1, x0, x1 = window
-                local_shape = (z1 - z0, x1 - x0)
-                rebase_kwargs = {"z0": z0, "x0": x0}
-                vp_slice = (slice(z0, z1), slice(x0, x1))
-            else:
-                z0, z1, y0, y1, x0, x1 = window
-                local_shape = (z1 - z0, y1 - y0, x1 - x0)
-                rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-                vp_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-            cache = local_window_ctx["solver_cache"]
-            cache_key = local_shape
-            if cache_key not in cache:
-                # Bound the cache so randomly varying windows don't accumulate
-                # solvers indefinitely (each c-backend solver pins GPU memory
-                # for its wavefield + PML buffers). Evict the least-recently-
-                # used entry when over the cap.
-                _LOCAL_SOLVER_CACHE_CAP = 4
-                if len(cache) >= _LOCAL_SOLVER_CACHE_CAP:
-                    # dict insertion-ordered: drop the oldest entry.
-                    oldest = next(iter(cache))
-                    del cache[oldest]
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                cache[cache_key] = _build_solver(
-                    spec.physics, spec.backend, local_shape,
-                    dh, local_window_ctx["dt"], local_window_ctx["nt"], dev,
-                )
-            else:
-                # Move-to-end so this entry is "most recently used".
-                cache[cache_key] = cache.pop(cache_key)
-            local_solver = cache[cache_key]
-            local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
-            # Build the model list. Only vp is currently supported as
-            # the windowed model; non-vp models pass through unmodified.
-            if reparam_net is not None:
-                if len(window) != 4:
-                    raise NotImplementedError(
-                        "Reparam render_window is only implemented for 2-D "
-                        "grids; disable spec.reparam for 3-D local windowing."
-                    )
-                local_vp = reparam_net.render_window(z0, z1, x0, x1)
-            else:
-                # Slicing a leaf tensor yields a view; PyTorch's autograd
-                # scatters the gradient back to the leaf at vp_slice.
-                local_vp = inv_by_name["vp"][vp_slice]
-            local_vp = local_vp.contiguous()
-            ordered_names = list(inv_by_name.keys())
-            models = [
-                local_vp if name == "vp" else inv_by_name[name]
-                for name in ordered_names
-            ] if len(inv_by_name) > 1 else [local_vp]
-            # perf/acoustic-bwd-skip-illum (3d6fe97): the c-backend now makes
-            # backward illumination OPT-IN (default off for speed). Enable it on
-            # each (cached) solver when illumination_precondition is active, else
-            # solver.source_illumination stays None and the precond silently
-            # no-ops. Harmless on older cores (plain attr, ignored).
-            if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
-                try:
-                    local_solver.compute_illumination = True
-                except Exception:
-                    pass
-            return models, local_solver, local_src, local_rec
+        global_norm = _step_loss_norm(spec, obs, global_batchsize, data_mask)
+        c = _StepInputs(
+            spec=spec, solver=solver, wavelet=wavelet, sources=sources,
+            receivers=receivers, inv_in_order=inv_in_order,
+            inv_by_name=inv_by_name, obs=obs, optimizer=optimizer, dev=dev,
+            dist_info=dist_info, reparam_net=reparam_net,
+            local_window_ctx=local_window_ctx, syn_bandpass=syn_bandpass,
+            stage_dt=stage_dt, state_for_dump=state_for_dump,
+            take_qc_snapshot=take_qc_snapshot, tv_prior=tv_prior,
+            smooth_weight=smooth_weight, diff_prior=diff_prior,
+            diff_weight=diff_weight, diff_weight_mode=diff_weight_mode,
+            diff_kind=diff_kind, diff_apply=diff_apply, diff_sds_t=diff_sds_t,
+            diff_seed=diff_seed, grad_smoothers=grad_smoothers,
+            water_mask=water_mask, chunks=chunks, data_mask=data_mask,
+            global_batchsize=global_batchsize, global_norm=global_norm,
+        )
 
         if spec.optimizer.kind == "lbfgs":
             # LBFGS in single-process only (the runner blocks dist + LBFGS earlier).
-            def _closure():
-                optimizer.zero_grad()
-                acc_loss = 0.0
-                with stage_chunks(obs, chunks, dev) as staged_obs:
-                    for chunk in chunks:
-                        models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
-                        syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                        if syn_bandpass is not None and stage_dt is not None:
-                            syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                      stage_dt, order=syn_bandpass.order)
-                        obs_chunk = next(staged_obs)
-                        loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                       window_mode=_MASK_WINDOW(spec))
-                        (loss_t / global_norm).backward()
-                        acc_loss += float(loss_t.detach().cpu())
-                if reparam_net is None:
-                    zero_water_grad_(inv_in_order, water_mask)
-                return torch.tensor(acc_loss / global_norm if global_norm else 0.0)
-            # The same misfit as an earlier epoch of this stage -> that epoch's
-            # closure, so the optimizer reuses its last line-search gradient
-            # (L-BFGS always takes every shot, see the batchsize check above).
-            closure = _stage_closure(
-                optimizer, lambda: _closure,
-                (optimizer, spec, solver, wavelet, sources, receivers, obs, data_mask,
-                 water_mask, syn_bandpass, reparam_net, local_window_ctx, inv_by_name,
-                 inv_in_order, *inv_in_order),
-                (stage_dt, global_norm, global_batchsize, str(dev)))
-            # max_iter L-BFGS iterations per epoch; the epoch's loss is the one
-            # at its start, as for every other optimizer.
-            result = optimizer.step(closure)
-            for _ in range(spec.optimizer.max_iter - 1):
-                optimizer.step(closure)
-            return float(result) if result is not None else 0.0
+            return self._fwi_lbfgs_step(c, nshots)
 
         # Adam / SGD path. Two top-level branches:
         #   (A) Single-step (no reparam, OR reparam with backward_mode='single_step'):
@@ -1821,15 +2120,29 @@ class FWIRunnerMixin:
                 "shape varies per chunk, so per-window accumulation is "
                 "not implemented. Disable one of the two."
             )
+        if illum_on:
+            self._warn_illumination_on_eager(spec, solver, dist_info)
+        if reparam_net is None or reparam_mode == "single_step":
+            acc_loss_local = self._fwi_single_step(c, illum_spec, illum_on)
+        else:
+            acc_loss_local = self._fwi_two_pass_step(
+                c, reparam_mode, illum_spec, illum_on)
+
+        acc_loss_global = _dist.all_reduce_scalar_sum(acc_loss_local, dist_info)
+        return acc_loss_global / global_norm if global_norm else 0.0
+
+    def _warn_illumination_on_eager(self, spec, solver, dist_info) -> None:
+        """Warn (once per runner) that illumination_precondition is a no-op on
+        the eager backend."""
         # The eager (autograd PyTorch) backend does not populate
         # ``solver.source_illumination`` / ``receiver_illumination`` — those
-        # are a feature of the compiled C kernel. Warn once per train step
+        # are a feature of the compiled C kernel. Warn once
         # so the user isn't silently running a no-op precondition.
         # The spec may say impl='c' and still run eager (no CUDA GPU and no CPU
         # host core, e.g. macOS): ask the solver that actually runs.
         runs_eager = (getattr(spec.backend, "impl", "eager") == "eager"
                       or getattr(solver, "impl", "c") != "c")
-        if illum_on and dist_info.is_root and runs_eager:
+        if dist_info.is_root and runs_eager:
             if not getattr(self, "_illum_eager_warned", False):
                 print(
                     "[illum] WARN: illumination_precondition is enabled but "
@@ -1839,289 +2152,235 @@ class FWIRunnerMixin:
                     "impl='c' (a CUDA GPU, or the CPU host core on Linux) is the production path."
                 )
                 self._illum_eager_warned = True
-        if reparam_net is None or reparam_mode == "single_step":
-            # ---- (A) single-step: everything inside one autograd graph ----
-            # Optional per-iter profiling: set ``SWEEP_TASKS_TPROF=1`` in
-            # the environment to print a millisecond-level breakdown of
-            # each step (zero_grad / forward / bandpass / obs-H2D / loss /
-            # backward / item / snapshot-D2H / reduce+clamp / opt.step).
-            # Each phase boundary is followed by ``torch.cuda.synchronize()``
-            # so the numbers reflect real GPU time, not kernel launch latency.
-            # With obs on the CPU, ``obs_h2d`` is only the wait for a chunk that
-            # ``stage_chunks`` copied during the forward; compare TOTAL instead.
-            import time as _t
-            _TPROF = os.environ.get("SWEEP_TASKS_TPROF") == "1"
-            def _sync():
-                if _TPROF and torch.cuda.is_available(): torch.cuda.synchronize()
-            if _TPROF: _sync(); _t0 = _t.perf_counter()
-            optimizer.zero_grad()
-            if _TPROF: _sync(); _t_zero = _t.perf_counter()
+
+    def _keep_last_chunk_for_qc(self, c: _StepInputs, chunk, syn, obs_chunk) -> None:
+        """Keep the step's last chunk (syn / obs on the CPU) for QC reuse, so
+        ``_run_epoch_qc_safe._extract`` need not run a fresh forward. Only the
+        final chunk's syn/obs survive across iters; QC at every show_every
+        iter will see the most recent train batch."""
+        self._last_qc_snapshot = {
+            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
+            "syn": syn.detach().to("cpu"),
+            "obs": obs_chunk.detach().to("cpu"),
+        }
+        self._maybe_dump_loss_inputs(
+            obs_chunk, syn, chunk, c.dist_info, c.syn_bandpass, c.stage_dt,
+            state=c.state_for_dump,
+        )
+
+    def _fwi_lbfgs_step(self, c: _StepInputs, nshots: int) -> float:
+        """One epoch of L-BFGS on every shot; returns the loss at its start."""
+        import torch
+
+        def _closure():
+            c.optimizer.zero_grad()
+            acc_loss = 0.0
+            with stage_chunks(c.obs, c.chunks, c.dev) as staged_obs:
+                for chunk in c.chunks:
+                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(c, chunk)
+                    _, _, loss_t = _chunk_misfit_backward(
+                        c, chunk, chunk_solver, chunk_src, chunk_rec, models,
+                        staged_obs)
+                    acc_loss += float(loss_t.detach().cpu())
+            if c.reparam_net is None:
+                zero_water_grad_(c.inv_in_order, c.water_mask)
+            return torch.tensor(acc_loss / c.global_norm if c.global_norm else 0.0)
+        # The same misfit as an earlier epoch of this stage -> that epoch's
+        # closure, so the optimizer reuses its last line-search gradient
+        # (L-BFGS always takes every shot, see the batchsize check in
+        # _step_shot_chunks).
+        closure = _stage_closure(
+            c.optimizer, lambda: _closure,
+            (c.optimizer, c.spec, c.solver, c.wavelet, c.sources, c.receivers,
+             c.obs, c.data_mask, c.water_mask, c.syn_bandpass, c.reparam_net,
+             c.local_window_ctx, c.inv_by_name, c.inv_in_order, *c.inv_in_order),
+            (c.stage_dt, c.global_norm, c.global_batchsize, str(c.dev)))
+        # max_iter L-BFGS iterations per epoch; the epoch's loss is the one
+        # at its start, as for every other optimizer.
+        result = c.optimizer.step(closure)
+        for _ in range(c.spec.optimizer.max_iter - 1):
+            c.optimizer.step(closure)
+        return float(result) if result is not None else 0.0
+
+    def _fwi_single_step(self, c: _StepInputs, illum_spec, illum_on: bool) -> float:
+        """(A) single-step Adam / SGD: everything inside one autograd graph.
+
+        Returns this rank's un-normalised summed misfit.
+        """
+        # Optional per-iter profiling: set ``SWEEP_TASKS_TPROF=1`` in
+        # the environment to print a millisecond-level breakdown of
+        # each step (zero_grad / forward / bandpass / obs-H2D / loss /
+        # backward / item / snapshot-D2H / reduce+clamp / opt.step).
+        # Each phase boundary is followed by ``torch.cuda.synchronize()``
+        # so the numbers reflect real GPU time, not kernel launch latency.
+        # With obs on the CPU, ``obs_h2d`` is only the wait for a chunk that
+        # ``stage_chunks`` copied during the forward; compare TOTAL instead.
+        with StepProfile(_report_single_step) as prof:
+            c.optimizer.zero_grad()
+            prof.lap("zero")
             acc_loss_local = 0.0
             sill_sum = None
             rill_sum = None
-            with stage_chunks(obs, chunks, dev) as staged_obs:
-                for chunk_idx_in_iter, chunk in enumerate(chunks):
-                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(chunk)
-                    if _TPROF: _sync(); _t_pre = _t.perf_counter()
-                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                    if _TPROF: _sync(); _t_fwd = _t.perf_counter()
-                    if syn_bandpass is not None and stage_dt is not None:
-                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                  stage_dt, order=syn_bandpass.order)
-                    if _TPROF: _sync(); _t_bp = _t.perf_counter()
-                    obs_chunk = next(staged_obs)
-                    if _TPROF: _sync(); _t_obs = _t.perf_counter()
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                       window_mode=_MASK_WINDOW(spec))
-                    if _TPROF: _sync(); _t_loss = _t.perf_counter()
-                    (loss_t / global_norm).backward()
-                    if _TPROF: _sync(); _t_bwd = _t.perf_counter()
+            with stage_chunks(c.obs, c.chunks, c.dev) as staged_obs:
+                for chunk_idx_in_iter, chunk in enumerate(c.chunks):
+                    models, chunk_solver, chunk_src, chunk_rec = _chunk_inputs(c, chunk)
+                    prof.lap("pre")
+                    syn, obs_chunk, loss_t = _chunk_misfit_backward(
+                        c, chunk, chunk_solver, chunk_src, chunk_rec, models,
+                        staged_obs, prof)
                     acc_loss_local += float(loss_t.detach().cpu())
-                    if _TPROF: _sync(); _t_item = _t.perf_counter()
+                    prof.lap("item")
                     if illum_on:
                         sill_sum, rill_sum = _accumulate_illumination(
                             chunk_solver, sill_sum, rill_sum,
                         )
-                    # Snapshot last chunk for QC reuse (avoid running a fresh
-                    # forward inside ``_run_epoch_qc_safe._extract``). Only the
-                    # final chunk's syn/obs survive across iters; QC at every
-                    # show_every iter will see the most recent train batch.
-                    if (take_qc_snapshot
-                            and dist_info.is_root
-                            and chunk_idx_in_iter == len(chunks) - 1):
-                        self._last_qc_snapshot = {
-                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                            "syn": syn.detach().to("cpu"),
-                            "obs": obs_chunk.detach().to("cpu"),
-                        }
-                        self._maybe_dump_loss_inputs(
-                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                            state=state_for_dump,
-                        )
-                    if _TPROF: _sync(); _t_snap = _t.perf_counter()
-            if reparam_net is None:
-                zero_water_grad_(inv_in_order, water_mask)
-                _dist.all_reduce_grad_sum(inv_in_order, dist_info)
-                if illum_on:
-                    # Match the gradient's all-reduce so multi-rank accumulation
-                    # is consistent. We only support per-cell vp illumination
-                    # here (the only inverted model in OBN FWI).
-                    if sill_sum is not None and rill_sum is not None:
-                        _dist.all_reduce_sum_inplace(sill_sum, dist_info)
-                        _dist.all_reduce_sum_inplace(rill_sum, dist_info)
-                    vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
-                    _apply_illumination_precond(
-                        vp_grad, sill_sum, rill_sum,
-                        eps=illum_spec.epsilon, exponent=illum_spec.exponent,
-                        relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
-                    )
-            else:
-                _dist.all_reduce_grad_sum(
-                    [p for p in reparam_net.parameters() if p.grad is not None],
-                    dist_info,
+                    if (c.take_qc_snapshot
+                            and c.dist_info.is_root
+                            and chunk_idx_in_iter == len(c.chunks) - 1):
+                        self._keep_last_chunk_for_qc(c, chunk, syn, obs_chunk)
+                    prof.lap("snap_d2h")
+            self._finish_single_step_gradient(
+                c, illum_spec, illum_on, sill_sum, rill_sum)
+            prof.lap("reduce")
+            c.optimizer.step()
+            prof.lap("step")
+        return acc_loss_local
+
+    def _finish_single_step_gradient(self, c: _StepInputs, illum_spec,
+                                     illum_on: bool, sill_sum, rill_sum) -> None:
+        """Turn the summed per-chunk data gradient of a single-step pass into
+        the gradient the optimizer steps on: water freeze, all-reduce,
+        illumination precondition, smoothing prior, diffusion prior, Gaussian
+        smoothing -- in that order."""
+        import torch
+
+        from sweepx.tasks.runtime import distributed as _dist
+
+        dist_info = c.dist_info
+        reparam_net = c.reparam_net
+        inv_in_order = c.inv_in_order
+        inv_by_name = c.inv_by_name
+        if reparam_net is None:
+            zero_water_grad_(inv_in_order, c.water_mask)
+            _dist.all_reduce_grad_sum(inv_in_order, dist_info)
+            if illum_on:
+                # Match the gradient's all-reduce so multi-rank accumulation
+                # is consistent. We only support per-cell vp illumination
+                # here (the only inverted model in OBN FWI).
+                if sill_sum is not None and rill_sum is not None:
+                    _dist.all_reduce_sum_inplace(sill_sum, dist_info)
+                    _dist.all_reduce_sum_inplace(rill_sum, dist_info)
+                vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
+                _apply_illumination_precond(
+                    vp_grad, sill_sum, rill_sum,
+                    eps=illum_spec.epsilon, exponent=illum_spec.exponent,
+                    relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                 )
-                if illum_on and dist_info.is_root:
-                    # Reparam + single_step: net params don't have a per-cell
-                    # illumination correspondence. Use two_pass_full instead
-                    # to get illumination preconditioning on the leaf gradient
-                    # before the network backward.
-                    print("[illum] WARN: illumination_precondition is "
-                          "a no-op under reparam.backward_mode='single_step'. "
-                          "Switch to 'two_pass_full' to enable it.")
-            # Smoothing prior (single-step / grid path): add ∂(w·TV)/∂v after
-            # the data-gradient all-reduce, before the step.
-            if tv_prior is not None:
-                if reparam_net is None:
-                    _vp = inv_by_name.get("vp")
-                    if _vp is not None and _vp.requires_grad:
-                        (smooth_weight * tv_prior(_vp)).backward()
-                else:
-                    (smooth_weight * tv_prior(reparam_net())).backward()
-            # Diffusion (DDPM) prior — accumulate its gradient onto the (already
-            # all-reduced) data gradient, gated by diff_apply (every N steps /
-            # from start_band). Deterministic RED is identical on every rank so
-            # it keeps params in sync; SDS is reseeded per rank inside the helper.
-            if diff_prior is not None and diff_apply:
-                if reparam_net is None:
-                    _dvp = inv_by_name.get("vp")
-                    _dleaves, _drender = [_dvp], (lambda: _dvp)
-                else:
-                    _dleaves = list(reparam_net.parameters())
-                    _drender = (lambda: reparam_net())
-                self._apply_diffusion_prior(
-                    diff_prior, diff_kind, diff_weight, diff_weight_mode,
-                    diff_sds_t, diff_seed, _dleaves, _drender, dist_info,
-                )
-            # Gaussian gradient smoothing, each model with its own smoother
-            # (``grad_smoothers``: model name -> the smoother due this step),
-            # just before the step so it smooths the FINAL (data + TV) gradient.
-            if grad_smoothers and reparam_net is None:
-                with torch.no_grad():
-                    for _name, _smooth in grad_smoothers.items():
-                        _g = inv_by_name[_name].grad
-                        if _g is not None:
-                            _g.copy_(_smooth(_g))
-                # Re-apply the water freeze AFTER smoothing: a Gaussian
-                # z-conv smears gradient from the free cells back into the
-                # water, which optimizer.step would then update. Cheap
-                # re-zero.
-                zero_water_grad_(inv_in_order, water_mask)
-            if _TPROF: _sync(); _t_reduce = _t.perf_counter()
-            optimizer.step()
-            if _TPROF:
-                _sync(); _t_step = _t.perf_counter()
-                _ms = lambda a, b: (b - a) * 1000.0
-                print(f"[tprof] zero={_ms(_t0,_t_zero):5.1f} "
-                      f"fwd={_ms(_t_pre,_t_fwd):6.1f} "
-                      f"bp={_ms(_t_fwd,_t_bp):4.1f} "
-                      f"obs_h2d={_ms(_t_bp,_t_obs):5.1f} "
-                      f"loss={_ms(_t_obs,_t_loss):4.1f} "
-                      f"bwd={_ms(_t_loss,_t_bwd):6.1f} "
-                      f"item={_ms(_t_bwd,_t_item):4.1f} "
-                      f"snap_d2h={_ms(_t_item,_t_snap):5.1f} "
-                      f"reduce={_ms(_t_snap,_t_reduce):4.1f} "
-                      f"step={_ms(_t_reduce,_t_step):5.1f} "
-                      f"TOTAL={_ms(_t0,_t_step):6.1f}ms")
         else:
-            # ---- (B) two-pass: solver phase against a leaf, then net phase ----
-            optimizer.zero_grad()
-            acc_loss_local = 0.0
-            # Optional SYNCED per-phase profile (SWEEP_TASKS_TPROF=1). The
-            # two-pass timing the QC line prints is NOT cuda-synced, so the
-            # solver-adjoint async tail bleeds into reparam_bwd. This block
-            # measures real wall-time per phase.
-            import time as _tm
-            _TPROF = os.environ.get("SWEEP_TASKS_TPROF") == "1"
-            def _sync():
-                if _TPROF and torch.cuda.is_available(): torch.cuda.synchronize()
-            _pf = {"render": 0.0, "fwd": 0.0, "loss": 0.0, "bwd": 0.0, "reparam": 0.0}
-            if _TPROF: _sync(); _t_a = _tm.perf_counter()
+            _dist.all_reduce_grad_sum(
+                [p for p in reparam_net.parameters() if p.grad is not None],
+                dist_info,
+            )
+            if illum_on and dist_info.is_root:
+                # Reparam + single_step: net params don't have a per-cell
+                # illumination correspondence. Use two_pass_full instead
+                # to get illumination preconditioning on the leaf gradient
+                # before the network backward.
+                print("[illum] WARN: illumination_precondition is "
+                      "a no-op under reparam.backward_mode='single_step'. "
+                      "Switch to 'two_pass_full' to enable it.")
+        # Smoothing prior (single-step / grid path): add ∂(w·TV)/∂v after
+        # the data-gradient all-reduce, before the step.
+        if c.tv_prior is not None:
+            if reparam_net is None:
+                _vp = inv_by_name.get("vp")
+                if _vp is not None and _vp.requires_grad:
+                    (c.smooth_weight * c.tv_prior(_vp)).backward()
+            else:
+                (c.smooth_weight * c.tv_prior(reparam_net())).backward()
+        # Diffusion (DDPM) prior — accumulate its gradient onto the (already
+        # all-reduced) data gradient, gated by diff_apply (every N steps /
+        # from start_band). Deterministic RED is identical on every rank so
+        # it keeps params in sync; SDS is reseeded per rank inside the helper.
+        if c.diff_prior is not None and c.diff_apply:
+            if reparam_net is None:
+                _dvp = inv_by_name.get("vp")
+                _dleaves, _drender = [_dvp], (lambda: _dvp)
+            else:
+                _dleaves = list(reparam_net.parameters())
+                _drender = (lambda: reparam_net())
+            self._apply_diffusion_prior(
+                c.diff_prior, c.diff_kind, c.diff_weight, c.diff_weight_mode,
+                c.diff_sds_t, c.diff_seed, _dleaves, _drender, dist_info,
+            )
+        # Gaussian gradient smoothing, each model with its own smoother
+        # (``grad_smoothers``: model name -> the smoother due this step),
+        # just before the step so it smooths the FINAL (data + TV) gradient.
+        if c.grad_smoothers and reparam_net is None:
+            with torch.no_grad():
+                for _name, _smooth in c.grad_smoothers.items():
+                    _g = inv_by_name[_name].grad
+                    if _g is not None:
+                        _g.copy_(_smooth(_g))
+            # Re-apply the water freeze AFTER smoothing: a Gaussian
+            # z-conv smears gradient from the free cells back into the
+            # water, which optimizer.step would then update. Cheap
+            # re-zero.
+            zero_water_grad_(inv_in_order, c.water_mask)
+
+    def _fwi_two_pass_step(self, c: _StepInputs, reparam_mode: str,
+                           illum_spec, illum_on: bool) -> float:
+        """(B) two-pass reparam Adam / SGD: the solver phase against a detached
+        velocity leaf, then the network phase.
+
+        Returns this rank's un-normalised summed misfit.
+        """
+        import torch
+
+        from sweepx.tasks.runtime import distributed as _dist
+
+        dist_info = c.dist_info
+        reparam_net = c.reparam_net
+        c.optimizer.zero_grad()
+        acc_loss_local = 0.0
+        # Optional SYNCED per-phase profile (SWEEP_TASKS_TPROF=1). The
+        # two-pass timing the QC line prints is NOT cuda-synced, so the
+        # solver-adjoint async tail bleeds into reparam_bwd. This block
+        # measures real wall-time per phase.
+        with StepProfile(_report_two_pass if dist_info.is_root else None,
+                         accumulate=True, phases=_TWO_PASS_PHASES) as prof:
 
             # Render the full-grid base velocity once, detached. The leaf is
             # the autograd boundary; solver backward accumulates onto leaf.grad.
             with torch.no_grad():
                 base_leaf = reparam_net().detach().clone()
             base_leaf = base_leaf.requires_grad_(True)
-            if _TPROF: _sync(); _pf["render"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
+            prof.lap("render")
 
             # Per-chunk forward + backward (autograd graph from solver to leaf).
-            # ``_chunk_inputs`` already handles local-window slicing if enabled;
-            # we just substitute the leaf for the network output and reuse the
-            # window logic.
-            def _two_pass_chunk_inputs(chunk_idx, leaf):
-                chunk_src = sources[chunk_idx]
-                chunk_rec = receivers[chunk_idx]
-                if local_window_ctx is None:
-                    models = [leaf]
-                    # Opt-in backward illumination on the new c-core (perf/
-                    # acoustic-bwd-skip-illum): the two-pass reparam path must
-                    # enable it too, else solver.source_illumination stays None
-                    # and the illum precond silently no-ops (the single-step
-                    # chunk helper already does this). Harmless on older cores.
-                    if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
-                        try:
-                            solver.compute_illumination = True
-                        except Exception:
-                            pass
-                    return models, solver, chunk_src, chunk_rec
-                win_spec = local_window_ctx["spec"]
-                full_shape = local_window_ctx["shape"]
-                dh = local_window_ctx["dh"]
-                window = _compute_local_window(
-                    chunk_src, chunk_rec, full_shape, dh, win_spec,
-                )
-                if len(window) == 4:
-                    z0, z1, x0, x1 = window
-                    local_shape = (z1 - z0, x1 - x0)
-                    rebase_kwargs = {"z0": z0, "x0": x0}
-                    leaf_slice = (slice(z0, z1), slice(x0, x1))
-                else:
-                    z0, z1, y0, y1, x0, x1 = window
-                    local_shape = (z1 - z0, y1 - y0, x1 - x0)
-                    rebase_kwargs = {"z0": z0, "x0": x0, "y0": y0}
-                    leaf_slice = (slice(z0, z1), slice(y0, y1), slice(x0, x1))
-                cache = local_window_ctx["solver_cache"]
-                cache_key = local_shape
-                if cache_key not in cache:
-                    # See note above _chunk_inputs: bound the cache to 4
-                    # entries (LRU) so varying batches don't accumulate
-                    # solvers indefinitely.
-                    if len(cache) >= 4:
-                        oldest = next(iter(cache))
-                        del cache[oldest]
-                        if torch.cuda.is_available():
-                            torch.cuda.empty_cache()
-                    cache[cache_key] = _build_solver(
-                        spec.physics, spec.backend, local_shape,
-                        dh, local_window_ctx["dt"], local_window_ctx["nt"], dev,
-                    )
-                else:
-                    cache[cache_key] = cache.pop(cache_key)  # touch (LRU)
-                local_solver = cache[cache_key]
-                local_src, local_rec = _rebase_geometry_to_window(chunk_src, chunk_rec, **rebase_kwargs)
-                # View into leaf — gradient scatters back to leaf.grad on backward.
-                models = [leaf[leaf_slice].contiguous()]
-                if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
-                    try:
-                        local_solver.compute_illumination = True
-                    except Exception:
-                        pass
-                return models, local_solver, local_src, local_rec
-
             sill_sum = None
             rill_sum = None
-            with stage_chunks(obs, chunks, dev) as staged_obs:
-                for chunk_idx_in_iter, chunk in enumerate(chunks):
-                    models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(chunk, base_leaf)
-                    if _TPROF: _sync(); _t_a = _tm.perf_counter()
-                    syn = chunk_solver(wavelet, chunk_src, chunk_rec, models=models)
-                    if _TPROF: _sync(); _pf["fwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                    if syn_bandpass is not None and stage_dt is not None:
-                        syn = _bandpass_syn_torch(syn, syn_bandpass.lo_hz, syn_bandpass.hi_hz,
-                                                  stage_dt, order=syn_bandpass.order)
-                    obs_chunk = next(staged_obs)
-                    loss_t = _loss_sum(syn, obs_chunk, spec.loss, _mask_chunk(data_mask, chunk, dev),
-                                       window_mode=_MASK_WINDOW(spec))
-                    if _TPROF: _sync(); _pf["loss"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
-                    (loss_t / global_norm).backward()
-                    if _TPROF: _sync(); _pf["bwd"] += _tm.perf_counter() - _t_a; _t_a = _tm.perf_counter()
+            with stage_chunks(c.obs, c.chunks, c.dev) as staged_obs:
+                for chunk_idx_in_iter, chunk in enumerate(c.chunks):
+                    models, chunk_solver, chunk_src, chunk_rec = _two_pass_chunk_inputs(
+                        c, chunk, base_leaf)
+                    prof.restart()
+                    syn, obs_chunk, loss_t = _chunk_misfit_backward(
+                        c, chunk, chunk_solver, chunk_src, chunk_rec, models,
+                        staged_obs, prof)
                     acc_loss_local += float(loss_t.detach().cpu())
                     if illum_on:
                         sill_sum, rill_sum = _accumulate_illumination(
                             chunk_solver, sill_sum, rill_sum,
                         )
                     # Snapshot last chunk for QC reuse (see single-step branch).
-                    if dist_info.is_root and chunk_idx_in_iter == len(chunks) - 1:
-                        self._last_qc_snapshot = {
-                            "chunk_indices": np.asarray(chunk, dtype=np.int64).copy(),
-                            "syn": syn.detach().to("cpu"),
-                            "obs": obs_chunk.detach().to("cpu"),
-                        }
-                        self._maybe_dump_loss_inputs(
-                            obs_chunk, syn, chunk, dist_info, syn_bandpass, stage_dt,
-                            state=state_for_dump,
-                        )
+                    if dist_info.is_root and chunk_idx_in_iter == len(c.chunks) - 1:
+                        self._keep_last_chunk_for_qc(c, chunk, syn, obs_chunk)
 
             # leaf.grad now holds the full-grid FWI gradient ∂L/∂v.
             # Push it through the network in a second pass.
             v_grad = base_leaf.grad
-            # Debug: dump the RAW velocity gradient dL/dvp on the FIRST outer
-            # step (= init model), before illum/smooth. SWEEP_DUMP_GRAD=1.
-            # v_grad here is this rank's partial (the leaf all-reduce happens
-            # implicitly via the network backward), so sum across ranks first.
-            if (os.environ.get("SWEEP_DUMP_GRAD") == "1"
-                    and not getattr(self, "_csg_grad_dumped", False)
-                    and v_grad is not None):
-                _gd = v_grad.detach().clone()
-                if dist_info.is_distributed:
-                    _dist.all_reduce_sum_inplace(_gd, dist_info)
-                if dist_info.is_root:
-                    import numpy as _np
-                    _dd = os.environ.get("SWEEP_DUMP_DIR", "/tmp")
-                    _np.save(_dd + "/grad_raw.npy", _gd.detach().cpu().numpy())
-                    print(f"[dump] raw dL/dvp -> {_dd}/grad_raw.npy "
-                          f"shape={tuple(_gd.shape)}", flush=True)
-                self._csg_grad_dumped = True
+            self._maybe_dump_raw_gradient(v_grad, dist_info)
             # Illumination precondition the leaf gradient BEFORE the
             # network backward so the network sees the preconditioned
             # velocity gradient. The all-reduce of the leaf gradient
@@ -2142,8 +2401,8 @@ class FWIRunnerMixin:
             # plan-streaming path's order (illum, then smooth). base_leaf carries
             # requires_grad, so reg_loss.backward() accumulates into
             # base_leaf.grad (which v_grad aliases).
-            if tv_prior is not None and v_grad is not None:
-                reg_loss = smooth_weight * tv_prior(base_leaf)
+            if c.tv_prior is not None and v_grad is not None:
+                reg_loss = c.smooth_weight * c.tv_prior(base_leaf)
                 reg_loss.backward()
             if v_grad is None:
                 # Nothing actually backpropped (e.g. all chunks were empty);
@@ -2159,44 +2418,92 @@ class FWIRunnerMixin:
             elif reparam_mode == "two_pass_chunked":
                 # Chunked re-render — memory-conscious for large grids.
                 reparam_net.backward_velocity_gradient(
-                    v_grad, chunk_rows=int(spec.reparam.backward_chunk_rows),
+                    v_grad, chunk_rows=int(c.spec.reparam.backward_chunk_rows),
                 )
             else:
                 raise ValueError(f"unknown reparam backward_mode {reparam_mode!r}")
 
-            if _TPROF: _sync(); _pf["reparam"] += _tm.perf_counter() - _t_a
-            if _TPROF and dist_info.is_root:
-                _tot = sum(_pf.values()) * 1e3
-                print(f"[TPROF-B synced] render={_pf['render']*1e3:6.0f} solver_fwd={_pf['fwd']*1e3:6.0f} "
-                      f"loss={_pf['loss']*1e3:5.0f} solver_bwd_adjoint={_pf['bwd']*1e3:6.0f} "
-                      f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
+            prof.lap("reparam")
 
-            _dist.all_reduce_grad_sum(
-                [p for p in reparam_net.parameters() if p.grad is not None],
-                dist_info,
+        _dist.all_reduce_grad_sum(
+            [p for p in reparam_net.parameters() if p.grad is not None],
+            dist_info,
+        )
+        # Diffusion (DDPM) prior at the PARAM level, AFTER the all-reduce so
+        # the reference gradient is global and the (deterministic RED)
+        # contribution is identical on every rank -> params stay in sync.
+        # Equivalent to a leaf-level term pushed through the net (J^T dL/dvp),
+        # but correct under two-pass DDP (base_leaf.grad is a per-rank
+        # partial before the network backward).
+        if c.diff_prior is not None and c.diff_apply:
+            self._apply_diffusion_prior(
+                c.diff_prior, c.diff_kind, c.diff_weight, c.diff_weight_mode,
+                c.diff_sds_t, c.diff_seed, list(reparam_net.parameters()),
+                (lambda: reparam_net()), dist_info,
             )
-            # Diffusion (DDPM) prior at the PARAM level, AFTER the all-reduce so
-            # the reference gradient is global and the (deterministic RED)
-            # contribution is identical on every rank -> params stay in sync.
-            # Equivalent to a leaf-level term pushed through the net (J^T dL/dvp),
-            # but correct under two-pass DDP (base_leaf.grad is a per-rank
-            # partial before the network backward).
-            if diff_prior is not None and diff_apply:
-                self._apply_diffusion_prior(
-                    diff_prior, diff_kind, diff_weight, diff_weight_mode,
-                    diff_sds_t, diff_seed, list(reparam_net.parameters()),
-                    (lambda: reparam_net()), dist_info,
-                )
-            optimizer.step()
-            # Two-pass leaks references to the leaf's grad tensor across
-            # Adam steps unless we explicitly drop the leaf. Without this,
-            # GPU memory grows ~1 GB / step. ``empty_cache`` is cheap and
-            # gives the allocator a chance to defragment between steps.
-            del base_leaf
-            if v_grad is not None:
-                del v_grad
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        c.optimizer.step()
+        # Two-pass leaks references to the leaf's grad tensor across
+        # Adam steps unless we explicitly drop the leaf. Without this,
+        # GPU memory grows ~1 GB / step. ``empty_cache`` is cheap and
+        # gives the allocator a chance to defragment between steps.
+        del base_leaf
+        if v_grad is not None:
+            del v_grad
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return acc_loss_local
 
-        acc_loss_global = _dist.all_reduce_scalar_sum(acc_loss_local, dist_info)
-        return acc_loss_global / global_norm if global_norm else 0.0
+    def _maybe_dump_raw_gradient(self, v_grad, dist_info) -> None:
+        """Debug: dump the RAW velocity gradient dL/dvp on the FIRST outer
+        step (= init model), before illum/smooth. ``SWEEP_DUMP_GRAD=1``."""
+        from sweepx.tasks.runtime import distributed as _dist
+
+        # v_grad here is this rank's partial (the leaf all-reduce happens
+        # implicitly via the network backward), so sum across ranks first.
+        if (os.environ.get("SWEEP_DUMP_GRAD") == "1"
+                and not getattr(self, "_csg_grad_dumped", False)
+                and v_grad is not None):
+            _gd = v_grad.detach().clone()
+            if dist_info.is_distributed:
+                _dist.all_reduce_sum_inplace(_gd, dist_info)
+            if dist_info.is_root:
+                import numpy as _np
+                _dd = os.environ.get("SWEEP_DUMP_DIR", "/tmp")
+                _np.save(_dd + "/grad_raw.npy", _gd.detach().cpu().numpy())
+                print(f"[dump] raw dL/dvp -> {_dd}/grad_raw.npy "
+                      f"shape={tuple(_gd.shape)}", flush=True)
+            self._csg_grad_dumped = True
+
+    def _load_static_obs(self, spec, equation_cls, solver, wavelet, sources,
+                         receivers, shape, dev, nshots, model_plan_keep, segy_cache):
+        """Generate or load the obs of every shot, then apply ``data_plan``.
+
+        When model_plan dropped shots, the obs loader still produces the
+        ORIGINAL shot count for npy / SEG-Y paths (they don't know about the
+        crop): obs is made at the original nshots first, then masked."""
+        if model_plan_keep is not None and (
+            spec.obs.npy_path is not None or spec.obs.segy is not None
+            or spec.obs.segy_index is not None
+        ):
+            original_nshots = int(model_plan_keep.size)
+            obs = self._fwi_generate_obs(
+                spec, equation_cls, solver, wavelet,
+                sources, receivers, shape, dev, original_nshots,
+                segy_cache=segy_cache,
+            )
+            obs = obs[model_plan_keep]
+        else:
+            obs = self._fwi_generate_obs(
+                spec, equation_cls, solver, wavelet,
+                sources, receivers, shape, dev, nshots,
+                segy_cache=segy_cache,
+            )
+
+        # 5b) Apply data_plan (and reject unimplemented model_plan) — see
+        # _apply_data_plan_to_fwi for the supported subset. Updates
+        # `nshots` if shot subsetting kicked in.
+        sources, receivers, obs = _apply_data_plan_to_fwi(
+            spec, sources, receivers, obs, spec.grid.dh, spec.time.dt, spec.time.nt, dev,
+        )
+        nshots = int(sources.shape[0])
+        return sources, receivers, obs, nshots
