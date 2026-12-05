@@ -521,6 +521,556 @@ def _report_two_pass(prof) -> None:
           f"reparam={_pf['reparam']*1e3:6.0f}  sum={_tot:6.0f} ms", flush=True)
 
 
+def _solver_time_axis(spec, dist_info):
+    """``(dt, nt)`` the solver runs at: ``time.dt`` / ``time.nt``, or
+    ``data_plan.dt_target_s`` over the same total time when the obs is
+    resampled to it."""
+    effective_dt = float(spec.time.dt)
+    effective_nt = int(spec.time.nt)
+    if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
+        target_dt = float(spec.data_plan.dt_target_s)
+        if abs(target_dt - effective_dt) > 1e-12:
+            new_nt = int(round(effective_dt * effective_nt / target_dt))
+            if dist_info.is_root:
+                print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
+                      f"solver: dt {effective_dt} -> {target_dt}, nt "
+                      f"{effective_nt} -> {new_nt}")
+            effective_dt = target_dt
+            effective_nt = new_nt
+    return effective_dt, effective_nt
+
+
+def _cfl_precheck(spec, init_models, effective_dt, dist_info) -> None:
+    """CFL check on the first starting model's vmax."""
+    # CFL pre-check from the init_model vmax (cheap mmap peek).
+    try:
+        ref = init_models[0]
+        if ref.constant is not None:
+            vmax_estimate = float(ref.constant)
+        else:
+            vmax_estimate = float(_model_array(ref, mmap=True).max())
+        if vmax_estimate > 0 and dist_info.is_root:
+            _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
+    except FileNotFoundError:
+        pass
+
+
+def _materialized_plan_dataset(spec, init_models, effective_dt, effective_nt,
+                                   segy_cache, dev, dist_info):
+    """One static single-source dataset from ``obs.plan`` (``sampling`` unset),
+    with a solver on its (cropped) grid. Marks the obs in ``segy_cache`` as
+    already at the solver dt."""
+    import torch
+
+    from sweepx.tasks.plan_materialize import materialize_plan_dataset
+    _mat = materialize_plan_dataset(
+        spec, init_models,
+        effective_dt=effective_dt, effective_nt=effective_nt,
+        source_delay_s=_get_wavelet_source_delay_s(spec.wavelet),
+        verbose=dist_info.is_root,
+    )
+    sources = _mat["sources"]
+    receivers = _mat["receivers"]
+    obs = torch.from_numpy(_mat["obs"])
+    shape = tuple(_mat["shape"])
+    model_plan_cropped = _mat["cropped_models"] or None
+    crop_box = _mat.get("crop_box")
+    nshots = int(_mat["nshots"])
+    # Rebuild solver at the materialised (cropped) grid.
+    solver = _build_solver(
+        spec.physics, spec.backend, shape, spec.grid.dh,
+        effective_dt, effective_nt, dev,
+    )
+    # Mark obs as already at solver dt so the pristine_dt detector
+    # below does not schedule a redundant per-stage resample.
+    segy_cache["__materialized_plan__"] = {"dt_s": float(_mat["native_dt"])}
+    if dist_info.is_root:
+        print(f"[fwi] obs.plan materialised (single-source): "
+              f"nshots={nshots} nrec={_mat['nrec']} shape={shape}")
+    return (_mat, sources, receivers, obs, shape, model_plan_cropped, crop_box,
+            nshots, solver)
+
+
+def _geometry_with_model_plan(spec, init_models, shape, native_shape, solver,
+                                  segy_cache, effective_dt, effective_nt, dev,
+                                  dist_info):
+    """Shot / receiver grid indices from ``geometry``; with ``model_plan`` set,
+    the cropped models, the geometry on the cropped grid and a solver of that
+    shape as well."""
+    model_plan_cropped = None
+    model_plan_keep = None
+    crop_box = None
+    sources, receivers = _build_geometry_2d(
+        spec.geometry, shape, dh=spec.grid.dh, segy_cache=segy_cache,
+        topography=spec.physics.topography,
+    )
+    nshots = int(sources.shape[0])
+
+    # 3c) Gap 2 — apply model_plan if set: crop every loaded model array,
+    # drop out-of-window sources, rebase geometry indices to the crop.
+    if spec.model_plan is not None:
+        loaded_originals = []
+        for ref in init_models:
+            if ref.constant is not None:
+                loaded_originals.append(
+                    (ref.name, np.full(tuple(ref.shape), float(ref.constant), dtype=np.float32))
+                )
+            else:
+                loaded_originals.append(
+                    (ref.name, _model_array(ref))
+                )
+        model_plan_cropped, sources, receivers, model_plan_keep = _apply_model_plan_to_fwi(
+            spec, loaded_originals, sources, receivers, spec.grid.dh,
+        )
+        crop_box = _model_plan_crop_box(spec, native_shape, spec.grid.dh)
+        new_shape = next(iter(model_plan_cropped.values())).shape
+        if dist_info.is_root:
+            print(f"[model_plan] vp shape {shape} -> {new_shape}, "
+                  f"sources kept: {int((model_plan_keep is None) or model_plan_keep.sum())}"
+                  f"/{nshots}")
+        shape = tuple(new_shape)
+        nshots = int(sources.shape[0])
+        # Rebuild solver at the cropped grid.
+        solver = _build_solver(
+            spec.physics, spec.backend, shape, spec.grid.dh,
+            effective_dt, effective_nt, dev,
+        )
+    return (sources, receivers, nshots, shape, solver, model_plan_cropped,
+            model_plan_keep, crop_box)
+
+
+def _inversion_water(spec, native_shape, crop_box, shape, inv_by_name,
+                         required_names, dist_info):
+    """The ``water:`` layer on the inversion's own frame (the starting model's
+    grid, cropped like the models were), or None."""
+    water = WaterRegion.from_task(spec, native_shape, float(spec.grid.dh))
+    if water is not None:
+        if crop_box is not None:
+            water = water.cropped(*crop_box)
+        if tuple(water.frame_shape) != tuple(shape):
+            raise ValueError(
+                f"water: the model grid is {tuple(shape)} but the water "
+                f"frame is {tuple(water.frame_shape)}")
+        if "vp" not in inv_by_name:
+            raise ValueError(
+                f"water: holds `vp` at water.velocity, but this equation "
+                f"inverts {required_names}")
+        if dist_info.is_root:
+            print(f"[fwi] water: {water.describe()}")
+    return water
+
+
+def _build_vp_reparam(spec, inv_by_name, inv_in_order, required_names, water,
+                          shape, dist_info):
+    """The network that renders vp (``reparam``), the pristine base it was
+    built on and the model list with the rendered vp in it; ``(None, None,
+    inv_in_order)`` without reparam. Puts the rendered vp in ``inv_by_name``."""
+    import torch
+
+    reparam_net = None
+    pristine_base_vp = None
+    if spec.reparam is not None and "vp" in inv_by_name:
+        # The network renders water.velocity in the water from its first
+        # render on; in reset_each_stage mode each stage entry drops that
+        # pin again and re-bakes the base (_prepare_stage).
+        _wm0 = (torch.from_numpy(water.mask_on_grid(shape, float(spec.grid.dh)))
+                if water is not None else None)
+        reparam_net = _build_reparam_net(
+            spec.reparam, inv_by_name["vp"], _effective_bound(spec.model_bounds, "vp"),
+            water_mask=_wm0,
+            water_vp=(water.velocity if water is not None else 1500.0),
+        )
+        # Keep the pristine base around for stage transitions — at each
+        # new stage we bilinear-resample THIS to the new shape and feed
+        # the network. The network's learned parameters carry over.
+        pristine_base_vp = inv_by_name["vp"].detach().clone()
+        # Replace inv_by_name["vp"] with the rendered velocity — and
+        # turn off requires_grad on it so the optimizer never sees it.
+        with torch.no_grad():
+            rendered = reparam_net().detach()
+        inv_by_name["vp"] = rendered
+        inv_in_order = [
+            rendered if n == "vp" else inv_by_name[n] for n in required_names
+        ]
+        if dist_info.is_root:
+            n_params = sum(p.numel() for p in reparam_net.parameters())
+            print(f"[fwi] reparam=velocity_inr  net_params={n_params:,}  "
+                  f"lr={spec.reparam.lr:.3e}  hash_enabled={spec.reparam.hash.enabled}")
+    return reparam_net, pristine_base_vp, inv_in_order
+
+
+def _build_fwi_optimizer(spec, reparam_net, inv_by_name, required_names):
+    """The optimizer of the inverted grid models, or of the reparam network's
+    parameters (with ``reparam.init_optimizer_from`` loaded into it)."""
+    import torch
+
+    if reparam_net is not None:
+        # In reparam mode the optimizer trains the network's parameters,
+        # not the vp tensor. The top-level optimizer.lr is meaningful
+        # for grid-FWI (~25) but completely wrong for SIREN/hash params
+        # (~1e-4); we use spec.reparam.lr instead. The kind/betas/eps
+        # still come from spec.optimizer.
+        optimizer = _build_reparam_optimizer(
+            spec.optimizer, reparam_net.parameters(), float(spec.reparam.lr),
+        )
+        # Restoring only the network weights is not equivalent to a
+        # continuous run, so a missing state file raises rather than
+        # silently leaving a zero state -- that reads as "resumed, and the
+        # mismatch is something else".
+        _iof = getattr(spec.reparam, "init_optimizer_from", None)
+        if _iof:
+            from pathlib import Path as _P
+            if str(_iof) == "auto":
+                _if = getattr(spec.reparam, "init_from", None)
+                if not _if:
+                    raise ValueError(
+                        "reparam.init_optimizer_from='auto' needs "
+                        "reparam.init_from set as well -- it is derived "
+                        "from that path")
+                _op = _P(str(_if).replace("reparam_net_iter", "optim_iter"))
+                if _op == _P(str(_if)):
+                    _op = _P(str(_if)).with_name("optim.pt")
+            else:
+                _op = _P(str(_iof))
+            if not _op.exists():
+                raise FileNotFoundError(
+                    f"reparam.init_optimizer_from -> {_op} does not exist. "
+                    "Without Adam's moments a resume is not equivalent to a "
+                    "continuous run (the first dozen steps take a completely "
+                    "different step scale), so this refuses to continue "
+                    "silently. Either provide the file or set "
+                    "init_optimizer_from to null.")
+            _sd = torch.load(str(_op), map_location="cpu", weights_only=False)
+            _os = (_sd["optimizer"]
+                   if isinstance(_sd, dict) and "optimizer" in _sd else _sd)
+            optimizer.load_state_dict(_os)
+            _st = _os.get("state", {})
+            _step = next((float(v["step"]) for v in _st.values()
+                          if "step" in v), None)
+            print(f"[reparam] init_optimizer_from: Adam state <- {_op} "
+                  f"(tensors={len(_st)}, step={_step})", flush=True)
+    else:
+        optimizer = _build_optimizer(spec.optimizer, inv_by_name, required_names,
+                                     model_bounds=spec.model_bounds)
+    return optimizer
+
+
+def _build_tv_prior(spec, dist_info):
+    """``(TVPrior, weight)`` of ``smooth_regularization``, or ``(None, 0.0)``."""
+    tv_prior = None
+    smooth_weight = 0.0
+    _smooth_spec = getattr(spec, "smooth_regularization", None)
+    if _smooth_spec is not None and float(_smooth_spec.weight) > 0.0:
+        from sweepx.nn import TVPrior
+        tv_prior = TVPrior(
+            order=_smooth_spec.order,
+            x_weight=float(_smooth_spec.x_weight),
+            y_weight=float(_smooth_spec.y_weight),
+            z_weight=float(_smooth_spec.z_weight),
+            velocity_scale_m_s=float(_smooth_spec.velocity_scale_m_s),
+        )
+        smooth_weight = float(_smooth_spec.weight)
+        if dist_info.is_root:
+            print(f"[fwi] smooth_regularization (TVPrior) ON: "
+                  f"weight={smooth_weight:.2e} order={_smooth_spec.order}")
+    return tv_prior, smooth_weight
+
+
+def _build_diffusion_prior(spec, dev, dist_info):
+    """The ``diffusion_prior`` and its settings: ``(prior, weight, weight_mode,
+    kind, every, start_band, sds_t)``; the prior is None when it is off."""
+    diff_prior = None
+    diff_weight = 0.0
+    diff_weight_mode = "relative"
+    diff_kind = "red"
+    diff_every = 1
+    diff_start_band = 0
+    diff_sds_t = (0.02, 0.5)
+    _diff_spec = getattr(spec, "diffusion_prior", None)
+    if _diff_spec is not None and getattr(_diff_spec, "enabled", True) \
+            and float(_diff_spec.weight) > 0.0:
+        from sweepx.nn.diffusion import DiffusionVelocityPrior
+        diff_prior = DiffusionVelocityPrior(
+            ckpt_path=str(_diff_spec.ckpt_path), device=str(dev),
+            mode=_diff_spec.mode, strength=float(_diff_spec.strength),
+            ddim_steps=int(_diff_spec.ddim_steps), patch=int(_diff_spec.patch),
+            stride=int(_diff_spec.stride), vmin=_diff_spec.vmin,
+            vmax=_diff_spec.vmax, use_ema=bool(_diff_spec.use_ema),
+        )
+        diff_weight = float(_diff_spec.weight)
+        diff_weight_mode = _diff_spec.weight_mode
+        diff_kind = _diff_spec.kind
+        diff_every = int(_diff_spec.every)
+        diff_start_band = int(_diff_spec.start_band)
+        diff_sds_t = (float(_diff_spec.sds_t_lo), float(_diff_spec.sds_t_hi))
+        if dist_info.is_root:
+            print(f"[fwi] diffusion_prior ({diff_kind}, {diff_weight_mode}) ON: "
+                  f"weight={diff_weight:.3g} mode={_diff_spec.mode} "
+                  f"strength={_diff_spec.strength} every={diff_every} "
+                  f"start_band={diff_start_band} "
+                  f"vmin={diff_prior.vmin:.0f} vmax={diff_prior.vmax:.0f} "
+                  f"ckpt={_diff_spec.ckpt_path.name}")
+    return (diff_prior, diff_weight, diff_weight_mode, diff_kind, diff_every,
+            diff_start_band, diff_sds_t)
+
+
+def _build_grad_smoothers(spec, required_names, dev, dist_info) -> dict:
+    """Model name -> ``(smoother, every)`` for each ``grad_smooth`` block."""
+    _gsmooth = {}         # model name -> (smoother, every)
+    for _name, _gs in _grad_smooth_blocks(spec.grad_smooth, required_names).items():
+        _gsmooth[_name] = (_build_grad_smoother(_gs, dev), int(_gs.every))
+        if dist_info.is_root:
+            print(f"[fwi] grad_smooth (Gaussian) ON for {_name}: sigma_z="
+                  f"{_gs.sigma_z_cells} sigma_x={_gs.sigma_x_cells} "
+                  f"sigma_y={_gs.sigma_y_cells} every={_gs.every}")
+    return _gsmooth
+
+
+def _load_resume_checkpoint(spec, task_dir, dist_info):
+    """``(ckpt, losses, start_epoch, resume_src)`` of the run to continue
+    (``resume_from`` / ``resume``), or ``(None, [], 0, None)``. Rank 0 loads
+    and broadcasts."""
+    from sweepx.tasks.runtime import distributed as _dist
+
+    losses: list[float] = []
+    start_epoch = 0
+    resume_src: str | None = None
+    ckpt = None
+    if spec.resume_from:
+        resume_src = spec.resume_from
+        ckpt_dir = Path(spec.output_dir).expanduser() / spec.resume_from
+    elif spec.resume and (task_dir / "checkpoint.pt").exists():
+        resume_src = task_dir.name
+        ckpt_dir = task_dir
+    else:
+        ckpt_dir = None
+    if ckpt_dir is not None:
+        if dist_info.is_root:
+            ckpt = _load_checkpoint(ckpt_dir)
+        ckpt = _dist.broadcast_object(ckpt, dist_info, src=0)
+        losses = list(ckpt.get("losses", []))
+        start_epoch = int(ckpt["epoch"]) + 1
+    return ckpt, losses, start_epoch, resume_src
+
+
+def _pristine_obs_snapshot(obs, dist_info):
+    """The obs every stage re-derives its own from, as numpy, with its time
+    and receiver axes: ``(pristine_obs_np, time_axis, receiver_axis)``. Shared
+    between ranks through one mmap'd file when it is large."""
+    import torch
+
+    from sweepx.tasks.runtime import distributed as _dist
+
+    pristine_time_axis = -3 if obs.ndim >= 4 else -2
+    pristine_recv_axis = -2 if obs.ndim >= 4 else -1
+    pristine_obs_np = (obs.detach().cpu().numpy() if isinstance(obs, torch.Tensor)
+                       else np.asarray(obs))
+    # Multi-rank memory share: when the runner is torchrun-launched
+    # (world_size > 1), every rank otherwise holds its own ~per-shot
+    # × per-trace × nt float32 copy of pristine_obs_np (no slicing
+    # at this point). For Viking-scale 2-D obs this is ~2 GB/rank ×
+    # 8 ranks = 16 GB JUST for the pristine snapshot, plus transient
+    # bandpass/resample doubles during stage transitions, easily
+    # OOMs at finer stages. Mitigate by writing the snapshot once
+    # (rank 0) to a tmpfile under /dev/shm and re-opening it via
+    # ``np.load(..., mmap_mode='r')`` everywhere — Linux shares the
+    # file's pages across processes through the page cache, so the
+    # per-rank RSS attribution stays tiny.
+    if dist_info.is_distributed and pristine_obs_np.nbytes > 64 * 1024 * 1024:
+        import os
+        import tempfile
+
+        jid = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
+        shm_dir = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
+        shared_path = shm_dir / f"sweep_tasks_pristine_obs_{jid}.npy"
+        if dist_info.is_root:
+            np.save(shared_path, pristine_obs_np)
+        _dist.barrier(dist_info)
+        try:
+            pristine_obs_np = np.load(shared_path, mmap_mode="r")
+            if dist_info.is_root:
+                print(f"[fwi] pristine_obs_np ({pristine_obs_np.nbytes / (1<<30):.2f} GB) "
+                      f"shared via {shared_path} (mmap'd by every rank)")
+        except Exception as err:  # noqa: BLE001
+            if dist_info.is_root:
+                print(f"[fwi] pristine_obs_np shared-mmap fallback "
+                      f"failed ({err}); each rank keeps its own copy.")
+    return pristine_obs_np, pristine_time_axis, pristine_recv_axis
+
+
+def _pristine_physical_geometry(spec, segy_cache, mat, sources, receivers,
+                                    effective_dt, effective_nt):
+    """Un-rounded physical shot / receiver positions (m) the stages snap to
+    their grids. ``mat`` is the materialised ``obs.plan`` dataset, or None."""
+    from sweepx.io.geometry import PhysicalGeometry
+
+    pristine_physical_geom = None
+    seg_geom_kinds = ("from_segy_headers", "from_segy_index")
+    if getattr(spec.geometry, "kind", None) in seg_geom_kinds and segy_cache:
+        # The geometry resolver populated segy_cache; grab the payload
+        # back and use its original physical_geometry (un-rounded).
+        for payload in segy_cache.values():
+            pg_orig = payload.get("physical_geometry") if isinstance(payload, dict) else None
+            if pg_orig is not None and hasattr(pg_orig, "sources_xyz_m"):
+                pristine_physical_geom = PhysicalGeometry(
+                    sources_xyz_m=np.asarray(pg_orig.sources_xyz_m, dtype="float64"),
+                    receivers_xyz_m=np.asarray(pg_orig.receivers_xyz_m, dtype="float64"),
+                    dt=effective_dt, nt=effective_nt,
+                )
+                break
+    if pristine_physical_geom is None and mat is not None:
+        # Same for obs.plan: the materialised indices are rounded to the
+        # native grid, and re-snapping those at a coarser dh puts shots on
+        # half cells and merges neighbours (25 m from 12.5 m: 1001 -> 503).
+        pristine_physical_geom = PhysicalGeometry(
+            sources_xyz_m=mat["sources_m"], receivers_xyz_m=mat["receivers_m"],
+            dt=effective_dt, nt=effective_nt,
+        )
+    if pristine_physical_geom is None:
+        pristine_physical_geom = PhysicalGeometry(
+            sources_xyz_m=sources.astype("float64") * float(spec.grid.dh),
+            receivers_xyz_m=receivers.astype("float64") * float(spec.grid.dh),
+            dt=effective_dt, nt=effective_nt,
+        )
+    return pristine_physical_geom
+
+
+def _obs_native_dt(spec, segy_cache, effective_dt, dist_info) -> float:
+    """Sampling interval of the pristine obs: the SEG-Y / plan file's own dt
+    when it was not resampled at load time, else the solver dt."""
+    obs_native_dt = float(effective_dt)
+    if (spec.data_plan is None or spec.data_plan.dt_target_s is None) and (
+        (getattr(spec.obs, "segy", None) is not None
+         or getattr(spec.obs, "segy_index", None) is not None
+         or getattr(spec.obs, "plan", None) is not None)
+    ) and segy_cache:
+        for payload in segy_cache.values():
+            if isinstance(payload, dict) and "dt_s" in payload:
+                obs_native_dt = float(payload["dt_s"])
+                break
+        if abs(obs_native_dt - float(effective_dt)) > 1e-12 and dist_info.is_root:
+            print(f"[fwi] obs native dt={obs_native_dt}s differs from solver "
+                  f"dt={effective_dt}s; pristine_dt set to SEG-Y native so "
+                  f"per-stage resample lines up. Set spec.data_plan.dt_target_s "
+                  f"to force an upfront resample.")
+    return obs_native_dt
+
+
+def _stage_local_window_ctx(spec, state):
+    """The per-batch local-window context of this stage (``local_model_window``),
+    or None."""
+    local_window_ctx = None
+    if (spec.local_model_window is not None
+            and spec.local_model_window.enabled):
+        local_window_ctx = {
+            "spec": spec.local_model_window,
+            "shape": state["shape"],
+            "dh": state["dh"],
+            "dt": state["dt"],
+            "nt": state["nt"],
+            "solver_cache": state.setdefault("local_solver_cache", {}),
+        }
+    return local_window_ctx
+
+
+def _hold_model_constraints(spec, state, required_names, _pin_mask, water) -> None:
+    """After an optimizer step: clamp the models to ``model_bounds``, re-stamp
+    the pinned water and refresh the stored vp from the reparam network."""
+    import torch
+
+    # In reparam mode the network's render-time clamp already
+    # enforces vp bounds; only clamp the non-reparam tensors.
+    reparam_skip = {"vp"} if state.get("reparam_net") is not None else set()
+    _apply_bounds(state["inv_by_name"], spec.model_bounds, skip_names=reparam_skip)
+    # water: pin holds water.velocity through every step (the
+    # zeroed gradient already keeps Adam off it; this also undoes
+    # a bounds clamp or any other optimizer drift).
+    if _pin_mask is not None:
+        stamp_water_(state["inv_by_name"]["vp"], _pin_mask,
+                     water.velocity)
+    # Refresh inv_by_name["vp"] from the network so snapshots /
+    # checkpoints save the actual current rendered velocity.
+    if state.get("reparam_net") is not None:
+        with torch.no_grad():
+            rendered = state["reparam_net"]().detach()
+        state["inv_by_name"]["vp"] = rendered
+        state["inv_in_order"] = [
+            rendered if n == "vp" else state["inv_by_name"][n]
+            for n in required_names
+        ]
+
+
+def _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
+                              total_epochs, progress, dist_info) -> None:
+    """Write the models (and the illumination) of this epoch on the
+    ``show_every`` cadence and at the last epoch. Rank 0 only."""
+    snapshot_now = (epoch_global % spec.show_every == 0
+                    or epoch_global == total_epochs - 1)
+    if snapshot_now and dist_info.is_root:
+        for name, t in state["inv_by_name"].items():
+            snap_path = snapshots_dir / f"{name}_epoch_{epoch_global:04d}.npy"
+            np.save(snap_path, t.detach().cpu().numpy())
+            progress.snapshot(epoch_global, snap_path, name=name)
+        if spec.save_illumination:
+            _save_illumination(state["solver"], snapshots_dir, epoch_global)
+
+
+def _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
+                               stage_idx, dist_info) -> None:
+    """Write ``checkpoint.pt`` for the epoch just completed. Rank 0 only."""
+    import torch
+
+    if dist_info.is_root:
+        _save_checkpoint(task_dir, {
+            "epoch": epoch_global,
+            "models": {name: t.detach().cpu().clone()
+                       for name, t in state["inv_by_name"].items()},
+            "optimizer": state["optimizer"].state_dict(),
+            "scheduler": scheduler.state_dict() if scheduler is not None else None,
+            "losses": losses,
+            "torch_rng": torch.get_rng_state(),
+            "numpy_rng": np.random.get_state(),
+            **_stage_checkpoint_fields(state, stage_idx),
+        })
+
+
+def _write_final_outputs(spec, out_dir, qc_dir, inv_by_name, init_models,
+                             losses, stage_epoch_boundaries, dist_info):
+    """Write the inverted models, the loss curve and the final QC products
+    (rank 0 only); returns the artifact paths."""
+    artifacts: list[Path] = []
+    if dist_info.is_root:
+        for name, t in inv_by_name.items():
+            p = out_dir / f"inverted_{name}.npy"
+            np.save(p, t.detach().cpu().numpy())
+            artifacts.append(p)
+        # The starting models were written at run start; list them as
+        # artifacts so `sweep-tasks tasks status` reports them too.
+        for _ref in init_models:
+            _ip = out_dir / f"initial_{_ref.name}.npy"
+            if _ip.exists():
+                artifacts.append(_ip)
+        loss_path = out_dir / "loss.npy"
+        np.save(loss_path, np.array(losses, dtype=np.float64))
+        artifacts.append(loss_path)
+        try:
+            artifacts.append(_plot_loss_curve(losses, out_dir / "loss.png", title="FWI Loss"))
+        except Exception as plot_err:  # noqa: BLE001
+            print(f"[fwi] loss plot skipped: {plot_err}")
+        # QC final products (loss curve with stage shading etc.)
+        if spec.qc is not None:
+            try:
+                from sweepx.tasks.qc import save_final_qc
+                final_qc = save_final_qc(
+                    qc_spec=spec.qc, qc_dir=qc_dir, losses=losses,
+                    stage_epoch_boundaries=stage_epoch_boundaries,
+                )
+                artifacts.extend(final_qc)
+            except Exception as qc_err:  # noqa: BLE001
+                print(f"[fwi] final QC skipped: {qc_err}")
+    return artifacts
+
+
 class FWIRunnerMixin:
     def _run_fwi(self, spec: FWISpec, task_dir: Path):
         # ---- FWI path dispatch -------------------------------------------
@@ -620,33 +1170,12 @@ class FWIRunnerMixin:
         #    Gap 1: when data_plan.dt_target_s is set, the obs gets resampled
         #    to that dt — so the solver must run at the same dt or syn/obs
         #    will mismatch. Auto-sync here (preserves total time = dt * nt).
-        effective_dt = float(spec.time.dt)
-        effective_nt = int(spec.time.nt)
-        if spec.data_plan is not None and spec.data_plan.dt_target_s is not None:
-            target_dt = float(spec.data_plan.dt_target_s)
-            if abs(target_dt - effective_dt) > 1e-12:
-                new_nt = int(round(effective_dt * effective_nt / target_dt))
-                if dist_info.is_root:
-                    print(f"[fwi] data_plan.dt_target_s={target_dt}s → auto-sync "
-                          f"solver: dt {effective_dt} -> {target_dt}, nt "
-                          f"{effective_nt} -> {new_nt}")
-                effective_dt = target_dt
-                effective_nt = new_nt
+        effective_dt, effective_nt = _solver_time_axis(spec, dist_info)
         # Register the solver dt so the cc_traveltime misfit reports the shift in
         # seconds (no-op for every other loss kind).
         set_loss_dt(effective_dt)
 
-        # CFL pre-check from the init_model vmax (cheap mmap peek).
-        try:
-            ref = init_models[0]
-            if ref.constant is not None:
-                vmax_estimate = float(ref.constant)
-            else:
-                vmax_estimate = float(_model_array(ref, mmap=True).max())
-            if vmax_estimate > 0 and dist_info.is_root:
-                _cfl_check(vmax_estimate, float(spec.grid.dh), effective_dt)
-        except FileNotFoundError:
-            pass
+        _cfl_precheck(spec, init_models, effective_dt, dist_info)
 
         solver = _build_solver(
             spec.physics, spec.backend, shape, spec.grid.dh, effective_dt, effective_nt, dev
@@ -669,67 +1198,15 @@ class FWIRunnerMixin:
         model_plan_cropped: dict | None = None
         model_plan_keep: "np.ndarray | None" = None
         if _obs_plan_mat:
-            from sweepx.tasks.plan_materialize import materialize_plan_dataset
-            _mat = materialize_plan_dataset(
-                spec, init_models,
-                effective_dt=effective_dt, effective_nt=effective_nt,
-                source_delay_s=_get_wavelet_source_delay_s(spec.wavelet),
-                verbose=dist_info.is_root,
-            )
-            sources = _mat["sources"]
-            receivers = _mat["receivers"]
-            obs = torch.from_numpy(_mat["obs"])
-            shape = tuple(_mat["shape"])
-            model_plan_cropped = _mat["cropped_models"] or None
-            crop_box = _mat.get("crop_box")
-            nshots = int(_mat["nshots"])
-            # Rebuild solver at the materialised (cropped) grid.
-            solver = _build_solver(
-                spec.physics, spec.backend, shape, spec.grid.dh,
-                effective_dt, effective_nt, dev,
-            )
-            # Mark obs as already at solver dt so the pristine_dt detector
-            # below does not schedule a redundant per-stage resample.
-            segy_cache["__materialized_plan__"] = {"dt_s": float(_mat["native_dt"])}
-            if dist_info.is_root:
-                print(f"[fwi] obs.plan materialised (single-source): "
-                      f"nshots={nshots} nrec={_mat['nrec']} shape={shape}")
+            (_mat, sources, receivers, obs, shape, model_plan_cropped, crop_box,
+             nshots, solver) = _materialized_plan_dataset(
+                spec, init_models, effective_dt, effective_nt, segy_cache, dev,
+                dist_info)
         else:
-            sources, receivers = _build_geometry_2d(
-                spec.geometry, shape, dh=spec.grid.dh, segy_cache=segy_cache,
-                topography=spec.physics.topography,
-            )
-            nshots = int(sources.shape[0])
-
-            # 3c) Gap 2 — apply model_plan if set: crop every loaded model array,
-            # drop out-of-window sources, rebase geometry indices to the crop.
-            if spec.model_plan is not None:
-                loaded_originals = []
-                for ref in init_models:
-                    if ref.constant is not None:
-                        loaded_originals.append(
-                            (ref.name, np.full(tuple(ref.shape), float(ref.constant), dtype=np.float32))
-                        )
-                    else:
-                        loaded_originals.append(
-                            (ref.name, _model_array(ref))
-                        )
-                model_plan_cropped, sources, receivers, model_plan_keep = _apply_model_plan_to_fwi(
-                    spec, loaded_originals, sources, receivers, spec.grid.dh,
-                )
-                crop_box = _model_plan_crop_box(spec, native_shape, spec.grid.dh)
-                new_shape = next(iter(model_plan_cropped.values())).shape
-                if dist_info.is_root:
-                    print(f"[model_plan] vp shape {shape} -> {new_shape}, "
-                          f"sources kept: {int((model_plan_keep is None) or model_plan_keep.sum())}"
-                          f"/{nshots}")
-                shape = tuple(new_shape)
-                nshots = int(sources.shape[0])
-                # Rebuild solver at the cropped grid.
-                solver = _build_solver(
-                    spec.physics, spec.backend, shape, spec.grid.dh,
-                    effective_dt, effective_nt, dev,
-                )
+            (sources, receivers, nshots, shape, solver, model_plan_cropped,
+             model_plan_keep, crop_box) = _geometry_with_model_plan(
+                spec, init_models, shape, native_shape, solver, segy_cache,
+                effective_dt, effective_nt, dev, dist_info)
 
         # 4) Build inv_tensors (ordered to match equation.MODEL_SPECS).
         inv_in_order, inv_by_name, required_names = _build_inv_tensors(
@@ -745,20 +1222,8 @@ class FWIRunnerMixin:
 
         # 4a) The water layer (`water:`), on the inversion's own frame: the
         # starting model's grid, cropped like the models were.
-        water = WaterRegion.from_task(spec, native_shape, float(spec.grid.dh))
-        if water is not None:
-            if crop_box is not None:
-                water = water.cropped(*crop_box)
-            if tuple(water.frame_shape) != tuple(shape):
-                raise ValueError(
-                    f"water: the model grid is {tuple(shape)} but the water "
-                    f"frame is {tuple(water.frame_shape)}")
-            if "vp" not in inv_by_name:
-                raise ValueError(
-                    f"water: holds `vp` at water.velocity, but this equation "
-                    f"inverts {required_names}")
-            if dist_info.is_root:
-                print(f"[fwi] water: {water.describe()}")
+        water = _inversion_water(spec, native_shape, crop_box, shape, inv_by_name,
+                                 required_names, dist_info)
 
         # 4b) Optional NN reparameterization of vp (sweepx.nn).
         # When active, vp is rendered each forward by a hash-encoded SIREN
@@ -766,35 +1231,9 @@ class FWIRunnerMixin:
         # tensor in inv_by_name is repurposed as a buffer holding the
         # current rendered vp (refreshed after each optimizer step) so
         # snapshots / checkpoints see the right values.
-        reparam_net = None
-        pristine_base_vp = None
-        if spec.reparam is not None and "vp" in inv_by_name:
-            # The network renders water.velocity in the water from its first
-            # render on; in reset_each_stage mode each stage entry drops that
-            # pin again and re-bakes the base (_prepare_stage).
-            _wm0 = (torch.from_numpy(water.mask_on_grid(shape, float(spec.grid.dh)))
-                    if water is not None else None)
-            reparam_net = _build_reparam_net(
-                spec.reparam, inv_by_name["vp"], _effective_bound(spec.model_bounds, "vp"),
-                water_mask=_wm0,
-                water_vp=(water.velocity if water is not None else 1500.0),
-            )
-            # Keep the pristine base around for stage transitions — at each
-            # new stage we bilinear-resample THIS to the new shape and feed
-            # the network. The network's learned parameters carry over.
-            pristine_base_vp = inv_by_name["vp"].detach().clone()
-            # Replace inv_by_name["vp"] with the rendered velocity — and
-            # turn off requires_grad on it so the optimizer never sees it.
-            with torch.no_grad():
-                rendered = reparam_net().detach()
-            inv_by_name["vp"] = rendered
-            inv_in_order = [
-                rendered if n == "vp" else inv_by_name[n] for n in required_names
-            ]
-            if dist_info.is_root:
-                n_params = sum(p.numel() for p in reparam_net.parameters())
-                print(f"[fwi] reparam=velocity_inr  net_params={n_params:,}  "
-                      f"lr={spec.reparam.lr:.3e}  hash_enabled={spec.reparam.hash.enabled}")
+        reparam_net, pristine_base_vp, inv_in_order = _build_vp_reparam(
+            spec, inv_by_name, inv_in_order, required_names, water, shape,
+            dist_info)
 
         # 5) Generate or load obs. Every rank does this independently (deterministic).
         # When model_plan dropped shots, the obs loader still produces the
@@ -802,85 +1241,17 @@ class FWIRunnerMixin:
         # crop). Generate obs at the original nshots first, then mask.
         # (The obs.plan single-source path already produced ``obs`` above.)
         if not _obs_plan_mat:
-            if model_plan_keep is not None and (
-                spec.obs.npy_path is not None or spec.obs.segy is not None
-                or spec.obs.segy_index is not None
-            ):
-                original_nshots = int(model_plan_keep.size)
-                obs = self._fwi_generate_obs(
-                    spec, equation_cls, solver, wavelet,
-                    sources, receivers, shape, dev, original_nshots,
-                    segy_cache=segy_cache,
-                )
-                obs = obs[model_plan_keep]
-            else:
-                obs = self._fwi_generate_obs(
-                    spec, equation_cls, solver, wavelet,
-                    sources, receivers, shape, dev, nshots,
-                    segy_cache=segy_cache,
-                )
-
-            # 5b) Apply data_plan (and reject unimplemented model_plan) — see
-            # _apply_data_plan_to_fwi for the supported subset. Updates
-            # `nshots` if shot subsetting kicked in.
-            sources, receivers, obs = _apply_data_plan_to_fwi(
-                spec, sources, receivers, obs, spec.grid.dh, spec.time.dt, spec.time.nt, dev,
-            )
-            nshots = int(sources.shape[0])
+            sources, receivers, obs, nshots = self._load_static_obs(
+                spec, equation_cls, solver, wavelet, sources, receivers, shape,
+                dev, nshots, model_plan_keep, segy_cache)
 
         # 6) Optimizer. The LR scheduler is bound at each stage entry in the
         # stage loop (_bind_stage_scheduler): one schedule over the whole run,
         # on whichever optimizer the stage steps.
         total_epochs = (sum(s.epochs for s in spec.stages)
                         if spec.stages else int(spec.epochs))
-        if reparam_net is not None:
-            # In reparam mode the optimizer trains the network's parameters,
-            # not the vp tensor. The top-level optimizer.lr is meaningful
-            # for grid-FWI (~25) but completely wrong for SIREN/hash params
-            # (~1e-4); we use spec.reparam.lr instead. The kind/betas/eps
-            # still come from spec.optimizer.
-            optimizer = _build_reparam_optimizer(
-                spec.optimizer, reparam_net.parameters(), float(spec.reparam.lr),
-            )
-            # Restoring only the network weights is not equivalent to a
-            # continuous run, so a missing state file raises rather than
-            # silently leaving a zero state -- that reads as "resumed, and the
-            # mismatch is something else".
-            _iof = getattr(spec.reparam, "init_optimizer_from", None)
-            if _iof:
-                from pathlib import Path as _P
-                if str(_iof) == "auto":
-                    _if = getattr(spec.reparam, "init_from", None)
-                    if not _if:
-                        raise ValueError(
-                            "reparam.init_optimizer_from='auto' needs "
-                            "reparam.init_from set as well -- it is derived "
-                            "from that path")
-                    _op = _P(str(_if).replace("reparam_net_iter", "optim_iter"))
-                    if _op == _P(str(_if)):
-                        _op = _P(str(_if)).with_name("optim.pt")
-                else:
-                    _op = _P(str(_iof))
-                if not _op.exists():
-                    raise FileNotFoundError(
-                        f"reparam.init_optimizer_from -> {_op} does not exist. "
-                        "Without Adam's moments a resume is not equivalent to a "
-                        "continuous run (the first dozen steps take a completely "
-                        "different step scale), so this refuses to continue "
-                        "silently. Either provide the file or set "
-                        "init_optimizer_from to null.")
-                _sd = torch.load(str(_op), map_location="cpu", weights_only=False)
-                _os = (_sd["optimizer"]
-                       if isinstance(_sd, dict) and "optimizer" in _sd else _sd)
-                optimizer.load_state_dict(_os)
-                _st = _os.get("state", {})
-                _step = next((float(v["step"]) for v in _st.values()
-                              if "step" in v), None)
-                print(f"[reparam] init_optimizer_from: Adam state <- {_op} "
-                      f"(tensors={len(_st)}, step={_step})", flush=True)
-        else:
-            optimizer = _build_optimizer(spec.optimizer, inv_by_name, required_names,
-                                         model_bounds=spec.model_bounds)
+        optimizer = _build_fwi_optimizer(spec, reparam_net, inv_by_name,
+                                         required_names)
         scheduler = None
         initial_lrs = _remember_initial_lrs(optimizer)
 
@@ -891,22 +1262,7 @@ class FWIRunnerMixin:
         # (high-wavenumber speckle). Build it here and thread it into
         # _fwi_train_step so conventional FWI matches the encoded run's
         # regularisation.
-        tv_prior = None
-        smooth_weight = 0.0
-        _smooth_spec = getattr(spec, "smooth_regularization", None)
-        if _smooth_spec is not None and float(_smooth_spec.weight) > 0.0:
-            from sweepx.nn import TVPrior
-            tv_prior = TVPrior(
-                order=_smooth_spec.order,
-                x_weight=float(_smooth_spec.x_weight),
-                y_weight=float(_smooth_spec.y_weight),
-                z_weight=float(_smooth_spec.z_weight),
-                velocity_scale_m_s=float(_smooth_spec.velocity_scale_m_s),
-            )
-            smooth_weight = float(_smooth_spec.weight)
-            if dist_info.is_root:
-                print(f"[fwi] smooth_regularization (TVPrior) ON: "
-                      f"weight={smooth_weight:.2e} order={_smooth_spec.order}")
+        tv_prior, smooth_weight = _build_tv_prior(spec, dist_info)
 
         # Plug-and-play DDPM diffusion prior (sweepx.nn). Built once here and
         # threaded into _fwi_train_step, mirroring tv_prior: a scalar
@@ -914,49 +1270,14 @@ class FWIRunnerMixin:
         # onto the data gradient before the optimizer step. RED is deterministic
         # (DiffPIR/DDIM) so it is DDP-safe added post all-reduce; SDS is reseeded
         # identically per rank. Applied every ``every`` steps from ``start_band``.
-        diff_prior = None
-        diff_weight = 0.0
-        diff_weight_mode = "relative"
-        diff_kind = "red"
-        diff_every = 1
-        diff_start_band = 0
-        diff_sds_t = (0.02, 0.5)
-        _diff_spec = getattr(spec, "diffusion_prior", None)
-        if _diff_spec is not None and getattr(_diff_spec, "enabled", True) \
-                and float(_diff_spec.weight) > 0.0:
-            from sweepx.nn.diffusion import DiffusionVelocityPrior
-            diff_prior = DiffusionVelocityPrior(
-                ckpt_path=str(_diff_spec.ckpt_path), device=str(dev),
-                mode=_diff_spec.mode, strength=float(_diff_spec.strength),
-                ddim_steps=int(_diff_spec.ddim_steps), patch=int(_diff_spec.patch),
-                stride=int(_diff_spec.stride), vmin=_diff_spec.vmin,
-                vmax=_diff_spec.vmax, use_ema=bool(_diff_spec.use_ema),
-            )
-            diff_weight = float(_diff_spec.weight)
-            diff_weight_mode = _diff_spec.weight_mode
-            diff_kind = _diff_spec.kind
-            diff_every = int(_diff_spec.every)
-            diff_start_band = int(_diff_spec.start_band)
-            diff_sds_t = (float(_diff_spec.sds_t_lo), float(_diff_spec.sds_t_hi))
-            if dist_info.is_root:
-                print(f"[fwi] diffusion_prior ({diff_kind}, {diff_weight_mode}) ON: "
-                      f"weight={diff_weight:.3g} mode={_diff_spec.mode} "
-                      f"strength={_diff_spec.strength} every={diff_every} "
-                      f"start_band={diff_start_band} "
-                      f"vmin={diff_prior.vmin:.0f} vmax={diff_prior.vmax:.0f} "
-                      f"ckpt={_diff_spec.ckpt_path.name}")
+        (diff_prior, diff_weight, diff_weight_mode, diff_kind, diff_every,
+         diff_start_band, diff_sds_t) = _build_diffusion_prior(spec, dev, dist_info)
 
         # Gaussian gradient smoothers (tomographic preconditioner), one per
         # smoothed grid model with its own block: built once as separable 1-D
         # kernels, applied on the epochs that block's ``every`` divides (the
         # schema refuses grad_smooth with reparam and L-BFGS).
-        _gsmooth = {}         # model name -> (smoother, every)
-        for _name, _gs in _grad_smooth_blocks(spec.grad_smooth, required_names).items():
-            _gsmooth[_name] = (_build_grad_smoother(_gs, dev), int(_gs.every))
-            if dist_info.is_root:
-                print(f"[fwi] grad_smooth (Gaussian) ON for {_name}: sigma_z="
-                      f"{_gs.sigma_z_cells} sigma_x={_gs.sigma_x_cells} "
-                      f"sigma_y={_gs.sigma_y_cells} every={_gs.every}")
+        _gsmooth = _build_grad_smoothers(spec, required_names, dev, dist_info)
 
         # 7) Resume from checkpoint if requested. Rank 0 loads + broadcasts state.
         # Two modes:
@@ -967,25 +1288,9 @@ class FWIRunnerMixin:
         #     Silent no-op when no checkpoint is found.
         # The models, network and optimizer are restored onto the checkpoint's
         # stage grid once the stage state exists (_restore_stage_state below).
-        losses: list[float] = []
-        start_epoch = 0
-        resume_src: str | None = None
+        ckpt, losses, start_epoch, resume_src = _load_resume_checkpoint(
+            spec, task_dir, dist_info)
         resume_lrs: list | None = None
-        ckpt = None
-        if spec.resume_from:
-            resume_src = spec.resume_from
-            ckpt_dir = Path(spec.output_dir).expanduser() / spec.resume_from
-        elif spec.resume and (task_dir / "checkpoint.pt").exists():
-            resume_src = task_dir.name
-            ckpt_dir = task_dir
-        else:
-            ckpt_dir = None
-        if ckpt_dir is not None:
-            if dist_info.is_root:
-                ckpt = _load_checkpoint(ckpt_dir)
-            ckpt = _dist.broadcast_object(ckpt, dist_info, src=0)
-            losses = list(ckpt.get("losses", []))
-            start_epoch = int(ckpt["epoch"]) + 1
 
         # 8) Multi-stage training loop.
         stages = _normalise_stage_list(spec)
@@ -1018,41 +1323,8 @@ class FWIRunnerMixin:
         # Canonical layout for both backends: (nshots, nt, nrec[, nfield]).
         # 4-D shapes carry the trailing channel; 3-D obs lacks it (rare,
         # e.g. user-supplied npy without channel axis).
-        from sweepx.io.geometry import PhysicalGeometry
-        pristine_time_axis = -3 if obs.ndim >= 4 else -2
-        pristine_recv_axis = -2 if obs.ndim >= 4 else -1
-        pristine_obs_np = (obs.detach().cpu().numpy() if isinstance(obs, torch.Tensor)
-                           else np.asarray(obs))
-        # Multi-rank memory share: when the runner is torchrun-launched
-        # (world_size > 1), every rank otherwise holds its own ~per-shot
-        # × per-trace × nt float32 copy of pristine_obs_np (no slicing
-        # at this point). For Viking-scale 2-D obs this is ~2 GB/rank ×
-        # 8 ranks = 16 GB JUST for the pristine snapshot, plus transient
-        # bandpass/resample doubles during stage transitions, easily
-        # OOMs at finer stages. Mitigate by writing the snapshot once
-        # (rank 0) to a tmpfile under /dev/shm and re-opening it via
-        # ``np.load(..., mmap_mode='r')`` everywhere — Linux shares the
-        # file's pages across processes through the page cache, so the
-        # per-rank RSS attribution stays tiny.
-        if dist_info.is_distributed and pristine_obs_np.nbytes > 64 * 1024 * 1024:
-            import os
-            import tempfile
-
-            jid = os.environ.get("SLURM_JOB_ID", str(os.getpid()))
-            shm_dir = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())
-            shared_path = shm_dir / f"sweep_tasks_pristine_obs_{jid}.npy"
-            if dist_info.is_root:
-                np.save(shared_path, pristine_obs_np)
-            _dist.barrier(dist_info)
-            try:
-                pristine_obs_np = np.load(shared_path, mmap_mode="r")
-                if dist_info.is_root:
-                    print(f"[fwi] pristine_obs_np ({pristine_obs_np.nbytes / (1<<30):.2f} GB) "
-                          f"shared via {shared_path} (mmap'd by every rank)")
-            except Exception as err:  # noqa: BLE001
-                if dist_info.is_root:
-                    print(f"[fwi] pristine_obs_np shared-mmap fallback "
-                          f"failed ({err}); each rank keeps its own copy.")
+        pristine_obs_np, pristine_time_axis, pristine_recv_axis = (
+            _pristine_obs_snapshot(obs, dist_info))
         # Pristine physical geometry: when SEG-Y was loaded, prefer the
         # ORIGINAL un-rounded physical positions (in meters from SEG-Y
         # headers) over the dh-quantized versions. This is critical for
@@ -1060,34 +1332,9 @@ class FWIRunnerMixin:
         # ``pg.to_grid(new_dh)`` to use the original 25 m spacing — not
         # 75 m-quantized positions which would collapse identically at
         # every dh ≥ initial.
-        pristine_physical_geom = None
-        seg_geom_kinds = ("from_segy_headers", "from_segy_index")
-        if getattr(spec.geometry, "kind", None) in seg_geom_kinds and segy_cache:
-            # The geometry resolver populated segy_cache; grab the payload
-            # back and use its original physical_geometry (un-rounded).
-            for payload in segy_cache.values():
-                pg_orig = payload.get("physical_geometry") if isinstance(payload, dict) else None
-                if pg_orig is not None and hasattr(pg_orig, "sources_xyz_m"):
-                    pristine_physical_geom = PhysicalGeometry(
-                        sources_xyz_m=np.asarray(pg_orig.sources_xyz_m, dtype="float64"),
-                        receivers_xyz_m=np.asarray(pg_orig.receivers_xyz_m, dtype="float64"),
-                        dt=effective_dt, nt=effective_nt,
-                    )
-                    break
-        if pristine_physical_geom is None and _obs_plan_mat:
-            # Same for obs.plan: the materialised indices are rounded to the
-            # native grid, and re-snapping those at a coarser dh puts shots on
-            # half cells and merges neighbours (25 m from 12.5 m: 1001 -> 503).
-            pristine_physical_geom = PhysicalGeometry(
-                sources_xyz_m=_mat["sources_m"], receivers_xyz_m=_mat["receivers_m"],
-                dt=effective_dt, nt=effective_nt,
-            )
-        if pristine_physical_geom is None:
-            pristine_physical_geom = PhysicalGeometry(
-                sources_xyz_m=sources.astype("float64") * float(spec.grid.dh),
-                receivers_xyz_m=receivers.astype("float64") * float(spec.grid.dh),
-                dt=effective_dt, nt=effective_nt,
-            )
+        pristine_physical_geom = _pristine_physical_geometry(
+            spec, segy_cache, _mat if _obs_plan_mat else None, sources,
+            receivers, effective_dt, effective_nt)
 
         # ``pristine_dt`` is the sampling interval of the obs we just snapped
         # — NOT the solver's dt. For SEG-Y obs the runner did NOT resample
@@ -1098,21 +1345,7 @@ class FWIRunnerMixin:
         # smears the trace via fake up-sampling. ``data_plan.dt_target_s``
         # already resampled the obs to ``effective_dt`` upstream, so in
         # that path we keep the effective_dt label.
-        obs_native_dt = float(effective_dt)
-        if (spec.data_plan is None or spec.data_plan.dt_target_s is None) and (
-            (getattr(spec.obs, "segy", None) is not None
-             or getattr(spec.obs, "segy_index", None) is not None
-             or getattr(spec.obs, "plan", None) is not None)
-        ) and segy_cache:
-            for payload in segy_cache.values():
-                if isinstance(payload, dict) and "dt_s" in payload:
-                    obs_native_dt = float(payload["dt_s"])
-                    break
-            if abs(obs_native_dt - float(effective_dt)) > 1e-12 and dist_info.is_root:
-                print(f"[fwi] obs native dt={obs_native_dt}s differs from solver "
-                      f"dt={effective_dt}s; pristine_dt set to SEG-Y native so "
-                      f"per-stage resample lines up. Set spec.data_plan.dt_target_s "
-                      f"to force an upfront resample.")
+        obs_native_dt = _obs_native_dt(spec, segy_cache, effective_dt, dist_info)
 
         # Per-stage mutable state. Seeded with the post-step-7 baseline.
         # Per-stage helpers consult / mutate this dict; everything the
@@ -1240,17 +1473,7 @@ class FWIRunnerMixin:
             # Build the per-batch local-window context once per stage and
             # pass it through; the chunk dispatcher inside _fwi_train_step
             # uses it to compute fresh windows + cached solvers per chunk.
-            local_window_ctx = None
-            if (spec.local_model_window is not None
-                    and spec.local_model_window.enabled):
-                local_window_ctx = {
-                    "spec": spec.local_model_window,
-                    "shape": state["shape"],
-                    "dh": state["dh"],
-                    "dt": state["dt"],
-                    "nt": state["nt"],
-                    "solver_cache": state.setdefault("local_solver_cache", {}),
-                }
+            local_window_ctx = _stage_local_window_ctx(spec, state)
             # Per-stage syn bandpass: matches obs's per-stage bandpass so the
             # loss compares like-for-like. fwi_workflow-dev does the same via
             # ``_apply_torch_filter`` on syn (sweep_fwi.py:1040). When the
@@ -1338,40 +1561,14 @@ class FWIRunnerMixin:
                 step_lr = optimizer_lr(state["optimizer"])
                 if scheduler is not None:
                     scheduler.step()
-                # In reparam mode the network's render-time clamp already
-                # enforces vp bounds; only clamp the non-reparam tensors.
-                reparam_skip = {"vp"} if state.get("reparam_net") is not None else set()
-                _apply_bounds(state["inv_by_name"], spec.model_bounds, skip_names=reparam_skip)
-                # water: pin holds water.velocity through every step (the
-                # zeroed gradient already keeps Adam off it; this also undoes
-                # a bounds clamp or any other optimizer drift).
-                if _pin_mask is not None:
-                    stamp_water_(state["inv_by_name"]["vp"], _pin_mask,
-                                 water.velocity)
-                # Refresh inv_by_name["vp"] from the network so snapshots /
-                # checkpoints save the actual current rendered velocity.
-                if state.get("reparam_net") is not None:
-                    with torch.no_grad():
-                        rendered = state["reparam_net"]().detach()
-                    state["inv_by_name"]["vp"] = rendered
-                    state["inv_in_order"] = [
-                        rendered if n == "vp" else state["inv_by_name"][n]
-                        for n in required_names
-                    ]
+                _hold_model_constraints(spec, state, required_names, _pin_mask, water)
                 if dist_info.is_root:
                     print(f"[fwi] stage {stage_idx} epoch {epoch_global:04d} loss={loss_value:.6e}")
                 progress.event("iter", stage=stage_idx, epoch=epoch_global,
                                loss=loss_value, lr=step_lr)
 
-                snapshot_now = (epoch_global % spec.show_every == 0
-                                or epoch_global == total_epochs - 1)
-                if snapshot_now and dist_info.is_root:
-                    for name, t in state["inv_by_name"].items():
-                        snap_path = snapshots_dir / f"{name}_epoch_{epoch_global:04d}.npy"
-                        np.save(snap_path, t.detach().cpu().numpy())
-                        progress.snapshot(epoch_global, snap_path, name=name)
-                    if spec.save_illumination:
-                        _save_illumination(state["solver"], snapshots_dir, epoch_global)
+                _save_epoch_snapshots(spec, state, snapshots_dir, epoch_global,
+                                      total_epochs, progress, dist_info)
 
                 # QC artefacts (vp / Δvp / gradient / shot gather) — only
                 # at the configured cadence and only on the rank 0 process.
@@ -1384,18 +1581,8 @@ class FWIRunnerMixin:
                         epoch=epoch_global, dev=dev,
                     )
 
-                if dist_info.is_root:
-                    _save_checkpoint(task_dir, {
-                        "epoch": epoch_global,
-                        "models": {name: t.detach().cpu().clone()
-                                   for name, t in state["inv_by_name"].items()},
-                        "optimizer": state["optimizer"].state_dict(),
-                        "scheduler": scheduler.state_dict() if scheduler is not None else None,
-                        "losses": losses,
-                        "torch_rng": torch.get_rng_state(),
-                        "numpy_rng": np.random.get_state(),
-                        **_stage_checkpoint_fields(state, stage_idx),
-                    })
+                _save_epoch_checkpoint(task_dir, epoch_global, state, scheduler, losses,
+                                       stage_idx, dist_info)
                 # Honor graceful-stop request now that the checkpoint for the
                 # just-completed epoch is on disk. The next ``sweep-tasks run``
                 # with ``resume: true`` will pick up at epoch_global + 1.
@@ -1423,36 +1610,9 @@ class FWIRunnerMixin:
         receivers = state["receivers"]
 
         # 9) Final outputs (rank 0 only).
-        artifacts: list[Path] = []
-        if dist_info.is_root:
-            for name, t in inv_by_name.items():
-                p = out_dir / f"inverted_{name}.npy"
-                np.save(p, t.detach().cpu().numpy())
-                artifacts.append(p)
-            # The starting models were written at run start; list them as
-            # artifacts so `sweep-tasks tasks status` reports them too.
-            for _ref in init_models:
-                _ip = out_dir / f"initial_{_ref.name}.npy"
-                if _ip.exists():
-                    artifacts.append(_ip)
-            loss_path = out_dir / "loss.npy"
-            np.save(loss_path, np.array(losses, dtype=np.float64))
-            artifacts.append(loss_path)
-            try:
-                artifacts.append(_plot_loss_curve(losses, out_dir / "loss.png", title="FWI Loss"))
-            except Exception as plot_err:  # noqa: BLE001
-                print(f"[fwi] loss plot skipped: {plot_err}")
-            # QC final products (loss curve with stage shading etc.)
-            if spec.qc is not None:
-                try:
-                    from sweepx.tasks.qc import save_final_qc
-                    final_qc = save_final_qc(
-                        qc_spec=spec.qc, qc_dir=qc_dir, losses=losses,
-                        stage_epoch_boundaries=stage_epoch_boundaries,
-                    )
-                    artifacts.extend(final_qc)
-                except Exception as qc_err:  # noqa: BLE001
-                    print(f"[fwi] final QC skipped: {qc_err}")
+        artifacts = _write_final_outputs(
+            spec, out_dir, qc_dir, inv_by_name, init_models, losses,
+            stage_epoch_boundaries, dist_info)
         _dist.barrier(dist_info)
 
         summary = {
@@ -2313,3 +2473,37 @@ class FWIRunnerMixin:
                 print(f"[dump] raw dL/dvp -> {_dd}/grad_raw.npy "
                       f"shape={tuple(_gd.shape)}", flush=True)
             self._csg_grad_dumped = True
+
+    def _load_static_obs(self, spec, equation_cls, solver, wavelet, sources,
+                         receivers, shape, dev, nshots, model_plan_keep, segy_cache):
+        """Generate or load the obs of every shot, then apply ``data_plan``.
+
+        When model_plan dropped shots, the obs loader still produces the
+        ORIGINAL shot count for npy / SEG-Y paths (they don't know about the
+        crop): obs is made at the original nshots first, then masked."""
+        if model_plan_keep is not None and (
+            spec.obs.npy_path is not None or spec.obs.segy is not None
+            or spec.obs.segy_index is not None
+        ):
+            original_nshots = int(model_plan_keep.size)
+            obs = self._fwi_generate_obs(
+                spec, equation_cls, solver, wavelet,
+                sources, receivers, shape, dev, original_nshots,
+                segy_cache=segy_cache,
+            )
+            obs = obs[model_plan_keep]
+        else:
+            obs = self._fwi_generate_obs(
+                spec, equation_cls, solver, wavelet,
+                sources, receivers, shape, dev, nshots,
+                segy_cache=segy_cache,
+            )
+
+        # 5b) Apply data_plan (and reject unimplemented model_plan) — see
+        # _apply_data_plan_to_fwi for the supported subset. Updates
+        # `nshots` if shot subsetting kicked in.
+        sources, receivers, obs = _apply_data_plan_to_fwi(
+            spec, sources, receivers, obs, spec.grid.dh, spec.time.dt, spec.time.nt, dev,
+        )
+        nshots = int(sources.shape[0])
+        return sources, receivers, obs, nshots
