@@ -17,6 +17,7 @@ from sweepx.loss import (
     DeconvolutionLoss,
     FrequencyPhaseLoss,
     InstantaneousPhaseLoss,
+    MultiscaleSSIMLoss,
     SinkhornLoss,
 )
 
@@ -169,3 +170,61 @@ def test_sinkhorn_warns_when_not_converged():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         SinkhornLoss(dt=DT, positive="square")(_t(syn), _t(obs))
+
+
+# --- He, Song & Liu (2026), eqs. 7-11 ---------------------------------------
+
+
+def _ssim_by_hand(p, o, sigmas=(0.5, 1.0, 2.0), c1=1e-4, c2=9e-4):
+    """-MS of eqs. 7-11 on one (nt, nr) gather, three factors written out."""
+    c3 = c2 / 2
+    r = int(2 * max(sigmas))
+    z = np.arange(-r, r + 1)
+    ms = np.zeros_like(p)
+    for sw in sigmas:
+        g = np.exp(-(z ** 2) / (2 * sw ** 2))
+        g2 = np.outer(g, g)
+        g2 /= g2.sum()
+
+        def G(x):
+            return scipy.signal.convolve2d(x, g2, mode="same")
+
+        mu_p, mu_o = G(p), G(o)
+        sp = np.sqrt(np.maximum(G(p * p) - mu_p ** 2, 0.0))
+        so = np.sqrt(np.maximum(G(o * o) - mu_o ** 2, 0.0))
+        spo = G(p * o) - mu_p * mu_o
+        lum = (2 * mu_p * mu_o + c1) / (mu_p ** 2 + mu_o ** 2 + c1)  # eq. 9
+        con = (2 * sp * so + c2) / (sp ** 2 + so ** 2 + c2)  # eq. 10
+        stru = (spo + c3) / (sp * so + c3)  # eq. 11
+        ms += lum * con * stru  # eq. 8
+    return -ms  # integrand of eq. 7
+
+
+def _ssim_gather(nr=6):
+    obs = np.stack([_ricker(0.20 + 0.012 * i) + 0.5 * _ricker(0.33, 7.0) for i in range(nr)], -1)
+    syn = np.stack([0.8 * _ricker(0.23 + 0.010 * i) + 0.6 * _ricker(0.36, 7.0) for i in range(nr)], -1)
+    return syn, obs
+
+
+def test_multiscale_ssim_is_he_eq7_to_11():
+    syn, obs = _ssim_gather()
+    ref = _ssim_by_hand(syn, obs)
+    got = MultiscaleSSIMLoss(normalize=None, reduction="none")(_t(syn), _t(obs))
+    # the loss is eq. 7 shifted by the number of scales (zero for equal data)
+    np.testing.assert_allclose(got[0, :, :, 0].numpy() - 3.0, ref, rtol=1e-10, atol=1e-12)
+
+
+def test_multiscale_ssim_default_normalises_each_gather_by_its_peak():
+    syn, obs = _ssim_gather()
+    ref = _ssim_by_hand(syn / np.abs(syn).max(), obs / np.abs(obs).max())
+    got = MultiscaleSSIMLoss(reduction="sum")(_t(7.0 * syn), _t(0.1 * obs))
+    np.testing.assert_allclose(float(got), ref.sum() + 3.0 * ref.size, rtol=1e-10)
+
+
+def test_multiscale_ssim_rejects_bad_options():
+    with pytest.raises(ValueError):
+        MultiscaleSSIMLoss(sigmas=())
+    with pytest.raises(ValueError):
+        MultiscaleSSIMLoss(normalize="trace")
+    with pytest.raises(ValueError):
+        MultiscaleSSIMLoss(c2=0.0)

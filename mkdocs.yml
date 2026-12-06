@@ -364,6 +364,7 @@ nav:
         - Graph-space OT (Métivier 2018): loss/losses/gsot.md
         - Soft-DTW (Cuturi-Blondel 2017): loss/losses/soft_dtw.md
         - Local similarity (Fomel 2007): loss/losses/local_similarity.md
+        - Multiscale SSIM (He 2026): loss/losses/ssim.md
       - Report (formulas + bibliography): loss/report.md
       - References: loss/references.md
     - NN:

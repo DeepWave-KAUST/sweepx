@@ -188,3 +188,7 @@ completeness:
 * Chauris, H. & Plessix, R.-E. (2012). *Investigating the differential
   waveform inversion.*  74th EAGE Conference & Exhibition.
   doi:[10.3997/2214-4609.20149790](https://doi.org/10.3997/2214-4609.20149790)
+* He, L., Song, C. & Liu, C. (2026). *SSIM-FWI: Full-waveform inversion based
+  on multiscale structural similarity index measure.*  Geophysics 91 (5),
+  R225-R243.
+  doi:[10.1190/GEO-2025-0477](https://doi.org/10.1190/GEO-2025-0477)

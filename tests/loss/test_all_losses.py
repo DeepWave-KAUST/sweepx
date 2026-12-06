@@ -42,6 +42,7 @@ from sweepx.loss import (
     L2Loss,
     LaplaceL2Loss,
     LocalSimilarityLoss,
+    MultiscaleSSIMLoss,
     LogarithmicShinMinLoss,
     NIMLoss,
     OTMFLoss,
@@ -106,6 +107,7 @@ def _make_losses():
         ("Sinkhorn", SinkhornLoss(epsilon=1e-2, dt=1e-3)),
         ("SoftDTW", SoftDTWLoss(gamma=1.0)),
         ("LocalSimilarity", LocalSimilarityLoss(sigma_samples=4.0)),
+        ("MultiscaleSSIM", MultiscaleSSIMLoss()),
     ]
     if HAS_SCIPY:
         losses.append(("GSOT", GSOTLoss(dt=1e-3)))

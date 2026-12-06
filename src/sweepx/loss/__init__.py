@@ -68,6 +68,7 @@ from .robust import (
     tukey_loss,
 )
 from .sinkhorn import SinkhornLoss, sinkhorn_loss
+from .ssim import MultiscaleSSIMLoss, multiscale_ssim_loss
 from .soft_dtw import SoftDTWLoss, soft_dtw_loss
 from .student_t import StudentTLoss, student_t_loss
 from .tf_phase import (
@@ -105,6 +106,7 @@ __all__ = [
     "LaplaceL2Loss",
     "LocalSimilarityLoss",
     "LogarithmicShinMinLoss",
+    "MultiscaleSSIMLoss",
     "NIMLoss",
     "OTMFLoss",
     "PseudoHuberLoss",
@@ -137,6 +139,7 @@ __all__ = [
     "l2_loss",
     "laplace_l2_loss",
     "local_similarity_loss",
+    "multiscale_ssim_loss",
     "nim_loss",
     "otmf_loss",
     "pseudo_huber_loss",

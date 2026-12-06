@@ -5,7 +5,7 @@
 | Family | Implemented |
 |---|---|
 | **A.  Data-domain Lp norms / robust M-estimators** | L2, L1, Huber, pseudo-Huber, hybrid L1/L2, Cauchy, Tukey, Geman–McClure, Student-t |
-| **B.  Correlation / amplitude-normalised** | trace-normalised L2, global correlation (NCC), local similarity |
+| **B.  Correlation / amplitude-normalised** | trace-normalised L2, global correlation (NCC), local similarity, multiscale SSIM |
 | **C.  Envelope / phase (Hilbert)** | envelope, log-envelope ratio, instantaneous phase, combined envelope+phase, exponentiated phase, time-frequency phase |
 | **D.  Frequency / Laplace domain** | Pratt frequency-domain L2, Shin-Min log misfit, phase-only & amplitude-only, Laplace |
 | **E.  Travel-time / warping** | cross-correlation travel-time, soft-DTW |
