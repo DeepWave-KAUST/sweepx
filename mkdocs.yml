@@ -250,6 +250,7 @@ plugins:
         solver/notebooks/wavefields/40_wavefield_poroelastic.md: solver/notebooks/fd-equations/77_fd_biot.ipynb
         solver/notebooks/wavefields/62_wavefield_pseudoelastic_p.md: solver/notebooks/fd-equations/72_fd_pseudoelastic_p.ipynb
         solver/examples/anisotropic/index.md: solver/examples/fd-equations/index.md
+        solver/user-guide/qp_born.md: solver/api/equations/acoustic_vti.md
   - git-revision-date-localized:
       enable_creation_date: true
       fallback_to_build_date: true
