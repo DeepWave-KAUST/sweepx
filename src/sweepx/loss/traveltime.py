@@ -71,7 +71,7 @@ from typing import Optional
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 def _cross_correlation(syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
@@ -130,14 +130,9 @@ class CrossCorrelationTraveltimeLoss(BaseFWILoss):
         self.sigma = float(sigma) if sigma is not None else None
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        syn_f, _canon = flatten_traces(syn_c)            # (N, nt)
-        obs_f, _ = flatten_traces(obs_c)
+        syn_f, obs_f, _index, _ntr = self._live_traces(syn, obs)
+        if syn_f.shape[0] == 0:
+            return self._reduce_traces(syn_f.sum(dim=-1), _index, _ntr)
         N, nt = syn_f.shape
 
         c = _cross_correlation(syn_f, obs_f)             # (N, 2nt-1)
@@ -155,11 +150,7 @@ class CrossCorrelationTraveltimeLoss(BaseFWILoss):
 
         per_trace = 0.5 * (tau_star * self.dt) ** 2      # (N,)
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def cross_correlation_traveltime_loss(

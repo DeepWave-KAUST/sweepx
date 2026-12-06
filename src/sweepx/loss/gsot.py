@@ -72,7 +72,7 @@ from typing import Optional
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 try:
     from scipy.optimize import linear_sum_assignment as _scipy_lsa  # type: ignore
@@ -111,7 +111,8 @@ class GSOTLoss(BaseFWILoss):
     eta
         Weight on the squared *time* cost.  Set to
         ``(max|d| / max_lag)**2`` for a typical seismic gather.  If
-        ``None``, we estimate it from each trace automatically.
+        ``None``, it is set per trace from the peak amplitude of the
+        observed trace and a maximum shift of a quarter of the trace.
     dt
         Sampling interval in seconds.
     max_shift_samples
@@ -145,14 +146,9 @@ class GSOTLoss(BaseFWILoss):
         )
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
         t = torch.arange(nt, device=s.device, dtype=s.dtype) * self.dt
@@ -167,8 +163,10 @@ class GSOTLoss(BaseFWILoss):
             # Effective eta
             eta = self.eta
             if eta is None:
-                # Métivier (2018): eta = (max|d|/Tshiftmax)^2 with Tshiftmax = nt*dt/4
-                d_max = float(torch.maximum(s[n].abs().max(), o[n].abs().max()).item())
+                # eta = (max|d_obs| / Tshiftmax)^2 with Tshiftmax = nt*dt/4.
+                # The amplitude scale is taken from the observed trace only,
+                # so eta is a constant of the inversion.
+                d_max = float(o[n].abs().max())
                 Tshift = nt * self.dt / 4.0
                 eta = (d_max / Tshift) ** 2 + 1e-30
             # Total cost C[i, j] = eta * (t_i - t_j)^2 + (s_i - o_j)^2
@@ -186,11 +184,7 @@ class GSOTLoss(BaseFWILoss):
             o_perm = o[n][col]
             per_trace[n] = (eta * (t - t[col]) ** 2 + (s[n] - o_perm) ** 2).sum()
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def gsot_loss(

@@ -29,7 +29,7 @@ def test_debiased_zero_for_identical():
     t = np.arange(nt) * dt
     o = torch.tensor(_gaussian(t, 0.05, 0.01)).view(1, nt, 1, 1).double()
     eps = (10 * dt) ** 2  # spatial-scale-of-cost^2
-    loss = SinkhornLoss(epsilon=eps, n_iter=128, positive="square",
+    loss = SinkhornLoss(epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square",
                         dt=dt, debiased=True, reduction="sum")(o, o)
     assert float(loss) < 1e-5
 
@@ -41,9 +41,9 @@ def test_undebiased_differs_from_debiased():
     s = torch.tensor(_gaussian(t, 0.05, 0.01)).view(1, nt, 1, 1).double()
     o = torch.tensor(_gaussian(t, 0.07, 0.01)).view(1, nt, 1, 1).double()
     eps = (10 * dt) ** 2
-    biased = float(SinkhornLoss(epsilon=eps, n_iter=128, positive="square",
+    biased = float(SinkhornLoss(epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square",
                                 dt=dt, debiased=False, reduction="sum")(s, o))
-    debiased = float(SinkhornLoss(epsilon=eps, n_iter=128, positive="square",
+    debiased = float(SinkhornLoss(epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square",
                                   dt=dt, debiased=True, reduction="sum")(s, o))
     assert abs(biased - debiased) > 1e-6
 
@@ -55,7 +55,7 @@ def test_debiased_nonnegative_for_distinct_signals():
     s = torch.tensor(_gaussian(t, 0.05, 0.01)).view(1, nt, 1, 1).double()
     o = torch.tensor(_gaussian(t, 0.07, 0.01)).view(1, nt, 1, 1).double()
     eps = (10 * dt) ** 2
-    loss = float(SinkhornLoss(epsilon=eps, n_iter=128, positive="square",
+    loss = float(SinkhornLoss(epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square",
                               dt=dt, debiased=True, reduction="sum")(s, o))
     assert loss > 0
 
@@ -69,7 +69,7 @@ def test_grows_with_shift():
     for ms in (0.0, 0.005, 0.010, 0.020, 0.030):
         syn = torch.tensor(_gaussian(t, 0.1 + ms, 0.02)).view(1, nt, 1, 1).double()
         losses.append(float(SinkhornLoss(
-            epsilon=eps, n_iter=128, positive="square", dt=dt,
+            epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square", dt=dt,
             debiased=True, reduction="sum"
         )(syn, obs)))
     assert all(b > a - 1e-9 for a, b in zip(losses, losses[1:])), losses
@@ -99,7 +99,7 @@ def test_sinkhorn_approaches_w2_squared_for_small_epsilon():
     expected = shift ** 2
     eps_small = (2 * dt) ** 2
     sink = float(SinkhornLoss(
-        epsilon=eps_small, n_iter=400, positive="square", dt=dt,
+        epsilon=eps_small / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square", dt=dt,
         debiased=True, reduction="sum"
     )(syn, obs))
     # Tolerance: numerical sinkhorn at eps=2dt^2 should hit within 25% of W2^2
@@ -129,7 +129,7 @@ def test_sinkhorn_monotone_across_l2_cycle_skipping():
         s = torch.tensor(s).view(1, nt, 1, 1).double()
         l2_vals.append(float(L2Loss(reduction="sum")(s, o)))
         s_vals.append(float(SinkhornLoss(
-            epsilon=eps, n_iter=80, positive="square", dt=dt,
+            epsilon=eps / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square", dt=dt,
             debiased=True, reduction="sum"
         )(s, o)))
     pairs = list(zip(l2_vals, l2_vals[1:]))
@@ -143,7 +143,7 @@ def test_gradient_flow():
     t = np.arange(nt) * dt
     s = torch.tensor(_gaussian(t, 0.03, 0.01)).view(1, nt, 1, 1).float().requires_grad_(True)
     o = torch.tensor(_gaussian(t, 0.035, 0.01)).view(1, nt, 1, 1).float()
-    SinkhornLoss(epsilon=(3*dt)**2, n_iter=32, positive="square", dt=dt,
+    SinkhornLoss(epsilon=(3*dt)**2 / ((nt - 1) * dt) ** 2, max_iter=20000, positive="square", dt=dt,
                  debiased=True, reduction="sum")(s, o).backward()
     assert s.grad is not None and torch.isfinite(s.grad).all()
 
@@ -153,7 +153,7 @@ def test_invalid_params():
     with pytest.raises(ValueError):
         SinkhornLoss(epsilon=0)
     with pytest.raises(ValueError):
-        SinkhornLoss(n_iter=0)
+        SinkhornLoss(max_iter=0)
     with pytest.raises(ValueError):
         SinkhornLoss(positive="bogus")
     with pytest.raises(ValueError):
@@ -165,6 +165,6 @@ def test_functional_alias():
     t = np.arange(nt) * dt
     s = torch.tensor(_gaussian(t, 0.01, 0.005)).view(1, nt, 1, 1)
     o = torch.tensor(_gaussian(t, 0.012, 0.005)).view(1, nt, 1, 1)
-    a = SinkhornLoss(epsilon=(2*dt)**2, n_iter=16, dt=dt, positive="square")(s, o)
-    b = sinkhorn_loss(s, o, epsilon=(2*dt)**2, n_iter=16, dt=dt, positive="square")
+    a = SinkhornLoss(epsilon=(2*dt)**2 / ((nt - 1) * dt) ** 2, max_iter=20000, dt=dt, positive="square")(s, o)
+    b = sinkhorn_loss(s, o, epsilon=(2*dt)**2 / ((nt - 1) * dt) ** 2, max_iter=20000, dt=dt, positive="square")
     assert torch.allclose(a, b, rtol=1e-6, atol=1e-9)

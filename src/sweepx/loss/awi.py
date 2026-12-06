@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 class AWILoss(BaseFWILoss):
@@ -93,14 +93,9 @@ class AWILoss(BaseFWILoss):
         self.epsilon = float(epsilon)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _canon = flatten_traces(syn_c)        # (N, nt)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
         # Pad to 2 nt to avoid wrap-around in the Wiener-filter convolution.
@@ -126,11 +121,7 @@ class AWILoss(BaseFWILoss):
         den = (w_full ** 2).sum(dim=-1).clamp_min(1e-30)
         per_trace = 0.5 * num / den              # (N,)
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def awi_loss(

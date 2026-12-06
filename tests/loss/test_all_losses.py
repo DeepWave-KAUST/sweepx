@@ -103,7 +103,7 @@ def _make_losses():
         ("JensenShannon", JensenShannonLoss()),
         ("Wasserstein1", Wasserstein1Loss(dt=1e-3)),
         ("Wasserstein2", Wasserstein2Loss(dt=1e-3, n_quantiles=64)),
-        ("Sinkhorn", SinkhornLoss(epsilon=1e-2, n_iter=20, dt=1e-3)),
+        ("Sinkhorn", SinkhornLoss(epsilon=1e-2, dt=1e-3)),
         ("SoftDTW", SoftDTWLoss(gamma=1.0)),
         ("LocalSimilarity", LocalSimilarityLoss(sigma_samples=4.0)),
     ]

@@ -50,7 +50,7 @@ def envelope(x: torch.Tensor, dim: int = -1, eps: float = 1e-12) -> torch.Tensor
 def instantaneous_phase(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
     """Instantaneous phase phi(t) = atan2( H(x), x )."""
     a = hilbert(x, dim=dim)
-    return torch.atan2(a.imag, a.real)
+    return safe_angle(a.imag, a.real)
 
 
 # ----------------------------------------------------------------------------
@@ -59,9 +59,27 @@ def instantaneous_phase(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
 def l2_normalize(
     x: torch.Tensor, dim: int = -1, eps: float = 1e-12
 ) -> torch.Tensor:
-    """Return ``x / ||x||_2`` along ``dim``."""
-    norm = torch.linalg.vector_norm(x, ord=2, dim=dim, keepdim=True).clamp_min(eps)
-    return x / norm
+    """Return ``x / ||x||_2`` along ``dim``.
+
+    Where the norm does not exceed ``eps`` (a dead trace) the result is zero
+    and carries no gradient, instead of ``x / eps``.
+    """
+    norm = torch.linalg.vector_norm(x, ord=2, dim=dim, keepdim=True)
+    ok = norm > eps
+    out = x / torch.where(ok, norm, torch.ones_like(norm))
+    return torch.where(ok, out, torch.zeros_like(out))
+
+
+def safe_angle(imag: torch.Tensor, real: torch.Tensor) -> torch.Tensor:
+    """``atan2(imag, real)`` that returns 0 with zero gradient at the origin.
+
+    ``torch.atan2`` has a NaN gradient at ``(0, 0)``, which is what an
+    all-zero trace produces after a Hilbert or Fourier transform.
+    """
+    zero = (real == 0) & (imag == 0)
+    real = torch.where(zero, torch.ones_like(real), real)
+    imag = torch.where(zero, torch.zeros_like(imag), imag)
+    return torch.atan2(imag, real)
 
 
 def trace_energy(x: torch.Tensor, dim: int = -1, eps: float = 1e-12) -> torch.Tensor:
@@ -73,7 +91,8 @@ def trace_energy(x: torch.Tensor, dim: int = -1, eps: float = 1e-12) -> torch.Te
 # Positive-mass / probability transforms (used by Wasserstein-family losses)
 # ----------------------------------------------------------------------------
 def positive_transform(
-    x: torch.Tensor, method: str = "square", c: Optional[float] = None
+    x: torch.Tensor, method: str = "square",
+    c: "Optional[float | torch.Tensor]" = None
 ) -> torch.Tensor:
     """Map a signed signal into a non-negative one.
 
@@ -82,6 +101,11 @@ def positive_transform(
         * ``"abs"``:       x ↦ |x|
         * ``"linear"``:    x ↦ x + c   (c >= max(|x|))
         * ``"exp"``:       x ↦ exp(x)
+
+    For ``"linear"``, Yang et al. (2018) use a constant ``c`` fixed for the
+    whole inversion; pass it explicitly to get that.  When ``c`` is left to
+    be derived from the data it is a function of the signal and stays in
+    the autograd graph, so the gradient is that of the value returned.
     """
     if method == "square":
         return x * x
@@ -89,7 +113,7 @@ def positive_transform(
         return x.abs()
     if method == "linear":
         if c is None:
-            c = float(x.abs().max().item()) + 1e-6
+            c = x.abs().max() + 1e-6
         return x + c
     if method == "exp":
         return torch.exp(x)

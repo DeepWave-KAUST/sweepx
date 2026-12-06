@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 def _gaussian_kernel(sigma_samples: float, device, dtype) -> torch.Tensor:
@@ -84,14 +84,9 @@ class LocalSimilarityLoss(BaseFWILoss):
         self.eps = float(eps)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         k = _gaussian_kernel(self.sigma_samples, s.device, s.dtype)
 
         sx = _smooth(s * o, k)              # numerator
@@ -108,11 +103,7 @@ class LocalSimilarityLoss(BaseFWILoss):
         w = energy / peak                   # in [0, 1] per sample
 
         pw = 0.5 * w * (1.0 - gamma) ** 2
-        if self.reduction == "mean":
-            return pw.mean()
-        if self.reduction == "sum":
-            return pw.sum()
-        return pw
+        return self._reduce_traces(pw, _index, _ntr)
 
 
 def local_similarity_loss(

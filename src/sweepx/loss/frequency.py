@@ -73,7 +73,8 @@ from typing import Optional, Sequence
 
 import torch
 
-from .base import BaseFWILoss, to_canonical
+from ._utils import safe_angle
+from .base import BaseFWILoss
 
 
 def _band_mask(nf: int, freq_band: Optional[Sequence[int]] = None,
@@ -91,6 +92,22 @@ def _band_mask(nf: int, freq_band: Optional[Sequence[int]] = None,
     m = torch.zeros(nf, dtype=torch.bool, device=device)
     m[k0 : k1 + 1] = True
     return m
+
+
+def _reduce_spectral(
+    pw: torch.Tensor, keep: Optional[torch.Tensor], reduction: str
+) -> torch.Tensor:
+    """Reduce a ``(ns, nf, nr, nc)`` misfit, leaving out fully masked traces."""
+    if keep is not None:
+        k = keep.unsqueeze(-3)
+        pw = torch.where(k, pw, torch.zeros_like(pw))
+        if reduction == "mean":
+            return pw.sum() / (k.sum() * pw.shape[-3]).clamp(min=1)
+    if reduction == "mean":
+        return pw.mean()
+    if reduction == "sum":
+        return pw.sum()
+    return pw
 
 
 def _rfft_time(x: torch.Tensor) -> torch.Tensor:
@@ -111,8 +128,7 @@ class FrequencyDomainL2Loss(BaseFWILoss):
         self.freq_band = tuple(freq_band) if freq_band is not None else None
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
+        syn_c, obs_c, keep = self._mute(syn, obs)
         Ds = _rfft_time(syn_c)
         Do = _rfft_time(obs_c)
         nf = Ds.shape[-3]
@@ -125,32 +141,42 @@ class FrequencyDomainL2Loss(BaseFWILoss):
 
         r = (Ds - Do) * m
         pw = 0.5 * (r.real * r.real + r.imag * r.imag)
-        if self.reduction == "mean":
-            return pw.mean()
-        if self.reduction == "sum":
-            return pw.sum()
-        return pw
+        return _reduce_spectral(pw, keep, self.reduction)
 
 
 class FrequencyPhaseLoss(BaseFWILoss):
-    """Phase-only frequency-domain misfit (Bednar-Shin-Pyun 2007)."""
+    """Phase-only frequency-domain misfit (Bednar, Shin & Pyun 2007, eq. 17).
+
+    :math:`\\tfrac12\\sum_\\omega(\\delta\\theta)^2` with the phase difference
+    wrapped to :math:`(-\\pi, \\pi]`.  ``amplitude_weight=True`` multiplies
+    :math:`\\delta\\theta` by :math:`|D_o|/\\max|D_o|`, which is not in that
+    paper.
+
+    Frequencies where the amplitude of either trace is below ``water_level``
+    times the peak amplitude of the observed trace are left out: their phase
+    is round-off.  This guard is not in the paper, which selects the
+    frequencies by hand; ``0`` disables it.
+    """
 
     def __init__(
         self,
         freq_band: Optional[Sequence[int]] = None,
-        amplitude_weight: bool = True,
+        amplitude_weight: bool = False,
+        water_level: float = 1e-3,
         eps: float = 1e-6,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
+        if water_level < 0:
+            raise ValueError(f"water_level must be >= 0, got {water_level}")
         self.freq_band = tuple(freq_band) if freq_band is not None else None
+        self.water_level = float(water_level)
         self.amplitude_weight = bool(amplitude_weight)
         self.eps = float(eps)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
+        syn_c, obs_c, keep = self._mute(syn, obs)
         Ds = _rfft_time(syn_c)
         Do = _rfft_time(obs_c)
         nf = Ds.shape[-3]
@@ -159,19 +185,21 @@ class FrequencyPhaseLoss(BaseFWILoss):
         shape[-3] = nf
         m = m.view(shape)
 
-        Phi_s = torch.atan2(Ds.imag, Ds.real)
-        Phi_o = torch.atan2(Do.imag, Do.real)
+        Phi_s = safe_angle(Ds.imag, Ds.real)
+        Phi_o = safe_angle(Do.imag, Do.real)
         dphi = torch.atan2(torch.sin(Phi_s - Phi_o), torch.cos(Phi_s - Phi_o))
+        if self.water_level > 0:
+            # A frequency with no energy has an arbitrary phase.
+            Ps = Ds.real ** 2 + Ds.imag ** 2
+            Po = Do.real ** 2 + Do.imag ** 2
+            floor = self.water_level ** 2 * Po.amax(dim=-3, keepdim=True)
+            dphi = torch.where((Ps > floor) & (Po > floor), dphi, torch.zeros_like(dphi))
         if self.amplitude_weight:
             Ao = torch.sqrt(Do.real ** 2 + Do.imag ** 2 + self.eps)
             wmax = Ao.amax(dim=-3, keepdim=True).clamp_min(self.eps)
             dphi = dphi * (Ao / wmax)
         pw = 0.5 * dphi * dphi * m.float()
-        if self.reduction == "mean":
-            return pw.mean()
-        if self.reduction == "sum":
-            return pw.sum()
-        return pw
+        return _reduce_spectral(pw, keep, self.reduction)
 
 
 class FrequencyAmplitudeLoss(BaseFWILoss):
@@ -189,8 +217,7 @@ class FrequencyAmplitudeLoss(BaseFWILoss):
         self.eps = float(eps)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
+        syn_c, obs_c, keep = self._mute(syn, obs)
         Ds = _rfft_time(syn_c)
         Do = _rfft_time(obs_c)
         nf = Ds.shape[-3]
@@ -203,11 +230,7 @@ class FrequencyAmplitudeLoss(BaseFWILoss):
         Ao = torch.sqrt(Do.real ** 2 + Do.imag ** 2 + self.eps)
         d = (As - Ao) * m.float()
         pw = 0.5 * d * d
-        if self.reduction == "mean":
-            return pw.mean()
-        if self.reduction == "sum":
-            return pw.sum()
-        return pw
+        return _reduce_spectral(pw, keep, self.reduction)
 
 
 class LogarithmicShinMinLoss(BaseFWILoss):
@@ -235,29 +258,28 @@ class LogarithmicShinMinLoss(BaseFWILoss):
         self.eps = float(eps)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
+        syn_c, obs_c, keep = self._mute(syn, obs)
         Ds = _rfft_time(syn_c)
         Do = _rfft_time(obs_c)
         nf = Ds.shape[-3]
-        m = _band_mask(nf, self.freq_band, device=Ds.device)
-        shape = [1] * Ds.ndim
-        shape[-3] = nf
-        m = m.view(shape).float()
+        # Take the logarithm of the band only: a zero outside it gives
+        # log(0) = -inf, and -inf * 0 would turn the whole value into NaN.
+        idx = _band_mask(nf, self.freq_band, device=Ds.device).nonzero().squeeze(-1)
+        Ds_b = Ds.index_select(-3, idx)
+        Do_b = Do.index_select(-3, idx)
 
-        As = torch.sqrt(Ds.real ** 2 + Ds.imag ** 2 + self.eps)
-        Ao = torch.sqrt(Do.real ** 2 + Do.imag ** 2 + self.eps)
+        As = torch.sqrt(Ds_b.real ** 2 + Ds_b.imag ** 2 + self.eps)
+        Ao = torch.sqrt(Do_b.real ** 2 + Do_b.imag ** 2 + self.eps)
         log_amp = torch.log(As) - torch.log(Ao)
-        Phi_s = torch.atan2(Ds.imag, Ds.real)
-        Phi_o = torch.atan2(Do.imag, Do.real)
+        Phi_s = safe_angle(Ds_b.imag, Ds_b.real)
+        Phi_o = safe_angle(Do_b.imag, Do_b.real)
         dphi = torch.atan2(torch.sin(Phi_s - Phi_o), torch.cos(Phi_s - Phi_o))
         # |log Ds - log Do|^2 = log_amp^2 + dphi^2
-        pw = 0.5 * (log_amp * log_amp + dphi * dphi) * m
-        if self.reduction == "mean":
-            return pw.mean()
-        if self.reduction == "sum":
-            return pw.sum()
-        return pw
+        pw_b = 0.5 * (log_amp * log_amp + dphi * dphi)
+        # Frequencies outside the band contribute zero; the shape stays
+        # (ns, nf, nr, nc) so that reduction="mean" still divides by nf.
+        pw = pw_b.new_zeros(Ds.shape).index_copy(-3, idx, pw_b)
+        return _reduce_spectral(pw, keep, self.reduction)
 
 
 class LaplaceL2Loss(BaseFWILoss):

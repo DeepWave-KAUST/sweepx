@@ -38,7 +38,7 @@ from __future__ import annotations
 import torch
 
 from ._utils import normalize_density, positive_transform
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 class NIMLoss(BaseFWILoss):
@@ -62,22 +62,17 @@ class NIMLoss(BaseFWILoss):
         self.dt = float(dt)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-
         # Work per trace.
-        syn_f, canon = flatten_traces(syn_c)  # (N, nt)
-        obs_f, _ = flatten_traces(obs_c)
+        syn_f, obs_f, _index, _ntr = self._live_traces(syn, obs)
+        if syn_f.shape[0] == 0:
+            return self._reduce_traces(syn_f.sum(dim=-1), _index, _ntr)
 
         # Map to non-negative and normalise to a probability density on time.
         c_param = self.c
         if self.positive == "linear" and c_param is None:
             # Use a common offset for the two signals so they remain comparable.
-            c_param = float(torch.max(syn_f.abs().max(), obs_f.abs().max()).item()) + 1e-6
+            # Kept in the graph: the constant depends on the synthetic.
+            c_param = torch.max(syn_f.abs().max(), obs_f.abs().max()) + 1e-6
         fs = positive_transform(syn_f, method=self.positive, c=c_param)
         fo = positive_transform(obs_f, method=self.positive, c=c_param)
         ps = normalize_density(fs, dim=-1)
@@ -90,11 +85,7 @@ class NIMLoss(BaseFWILoss):
         per_trace = 0.5 * self.dt * (
             diff2.sum(dim=-1) - 0.5 * (diff2[..., 0] + diff2[..., -1])
         )                                                     # (N,)
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def nim_loss(

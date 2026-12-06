@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 def _soft_min(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor, gamma: float) -> torch.Tensor:
@@ -126,14 +126,9 @@ class SoftDTWLoss(BaseFWILoss):
         self.divergence = bool(divergence)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
         # Pointwise cost matrix Delta[i, j] = (s[i] - o[j])^2 per trace.
@@ -150,11 +145,7 @@ class SoftDTWLoss(BaseFWILoss):
         if self.normalize_by_length:
             per_trace = per_trace / nt
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def soft_dtw_loss(

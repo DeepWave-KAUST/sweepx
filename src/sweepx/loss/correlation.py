@@ -156,12 +156,8 @@ class TraceNormalizedL2Loss(BaseFWILoss):
         if self.demean:
             syn = syn - syn.mean(dim=-3, keepdim=True)
             obs = obs - obs.mean(dim=-3, keepdim=True)
-        syn_n = syn / torch.linalg.vector_norm(syn, dim=-3, keepdim=True).clamp_min(
-            self.eps
-        )
-        obs_n = obs / torch.linalg.vector_norm(obs, dim=-3, keepdim=True).clamp_min(
-            self.eps
-        )
+        syn_n = l2_normalize(syn, dim=-3, eps=self.eps)
+        obs_n = l2_normalize(obs, dim=-3, eps=self.eps)
         d = syn_n - obs_n
         return 0.5 * d * d
 

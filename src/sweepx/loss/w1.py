@@ -38,7 +38,7 @@ from __future__ import annotations
 import torch
 
 from ._utils import normalize_density, positive_transform
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 class Wasserstein1Loss(BaseFWILoss):
@@ -62,18 +62,14 @@ class Wasserstein1Loss(BaseFWILoss):
         self.dt = float(dt)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
 
         c_param = self.c
         if self.positive == "linear" and c_param is None:
-            c_param = float(torch.max(s.abs().max(), o.abs().max()).item()) + 1e-6
+            # Kept in the graph: the constant depends on the synthetic.
+            c_param = torch.max(s.abs().max(), o.abs().max()) + 1e-6
         fs = positive_transform(s, method=self.positive, c=c_param)
         fo = positive_transform(o, method=self.positive, c=c_param)
         ps = normalize_density(fs, dim=-1)
@@ -85,11 +81,7 @@ class Wasserstein1Loss(BaseFWILoss):
         diff = (Fs - Fo).abs()
         per_trace = self.dt * (diff.sum(dim=-1) - 0.5 * (diff[..., 0] + diff[..., -1]))
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def w1_loss(

@@ -93,7 +93,7 @@ def test_envelope_phase_alpha_endpoints():
     e_only = EnvelopePhaseLoss(alpha=0.0, reduction="sum")(s, o)
     p_only = EnvelopePhaseLoss(alpha=1.0, reduction="sum")(s, o)
     env = EnvelopeLoss(p=2, reduction="sum")(s, o)
-    phi = InstantaneousPhaseLoss(reduction="sum")(s, o)
+    phi = InstantaneousPhaseLoss(envelope_weight=True, water_level=0.0, reduction="sum")(s, o)
     assert torch.allclose(e_only, env, rtol=1e-5, atol=1e-7)
     assert torch.allclose(p_only, phi, rtol=1e-5, atol=1e-7)
 
@@ -103,7 +103,7 @@ def test_envelope_phase_linear_combination():
     for alpha in [0.25, 0.5, 0.75]:
         mixed = EnvelopePhaseLoss(alpha=alpha, reduction="sum")(s, o)
         env = EnvelopeLoss(p=2, reduction="sum")(s, o)
-        phi = InstantaneousPhaseLoss(reduction="sum")(s, o)
+        phi = InstantaneousPhaseLoss(envelope_weight=True, water_level=0.0, reduction="sum")(s, o)
         expected = (1 - alpha) * env + alpha * phi
         assert torch.allclose(mixed, expected, rtol=1e-5, atol=1e-7), alpha
 

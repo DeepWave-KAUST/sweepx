@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 
 def _gabor_stft(
@@ -140,14 +140,9 @@ class TimeFrequencyPhaseLoss(BaseFWILoss):
         self.eps = float(eps)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         nt = s.shape[-1]
         if nt < self.n_fft:
             raise ValueError(
@@ -170,10 +165,15 @@ class TimeFrequencyPhaseLoss(BaseFWILoss):
         # (delta phi)^2 to leading order but with a gradient that is well-
         # defined at the zero-amplitude bins.  We multiply by |G_o|/max|G_o|
         # so noise-floor bins don't dominate.
-        cs_real = Gs.real / As
-        cs_imag = Gs.imag / As
-        co_real = Go.real / Ao
-        co_imag = Go.imag / Ao
+        # Bins that are exactly zero (dead or fully muted trace) get a zero
+        # unit phasor and no gradient instead of a 1/sqrt(eps) one.
+        zs = (Gs.real == 0) & (Gs.imag == 0)
+        zo = (Go.real == 0) & (Go.imag == 0)
+        zero = torch.zeros_like(As)
+        cs_real = torch.where(zs, zero, Gs.real / As)
+        cs_imag = torch.where(zs, zero, Gs.imag / As)
+        co_real = torch.where(zo, zero, Go.real / Ao)
+        co_imag = torch.where(zo, zero, Go.imag / Ao)
         dR = cs_real - co_real
         dI = cs_imag - co_imag
         d_unit_sq = dR * dR + dI * dI
@@ -183,11 +183,7 @@ class TimeFrequencyPhaseLoss(BaseFWILoss):
 
         per_sample = (1.0 - self.alpha) * env + self.alpha * phi
 
-        if self.reduction == "mean":
-            return per_sample.mean()
-        if self.reduction == "sum":
-            return per_sample.sum()
-        return per_sample
+        return self._reduce_traces(per_sample, _index, _ntr)
 
 
 def time_frequency_phase_loss(
