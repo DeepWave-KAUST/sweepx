@@ -1,42 +1,151 @@
-"""Sinkhorn / entropic-OT FWI misfit (Cuturi 2013; Feydy et al. 2019).
+"""Sinkhorn divergence (entropy-regularised optimal transport) misfit.
 
-For two discrete probability measures :math:`p, q` on the time grid
-:math:`\\{t_i\\}_{i=0}^{n_t-1}` and a cost matrix :math:`C_{ij} = (t_i -
-t_j)^2`, the entropy-regularised optimal transport ("Sinkhorn") problem
-is
+Each trace is turned into a discrete probability distribution :math:`p`
+(synthetic) or :math:`q` (observed) on the time grid, and the grid is mapped
+to :math:`[0, 1]`, so the cost matrix is :math:`C_{ij} = (t_i - t_j)^2` with
+:math:`t_i = i/(n_t - 1)`.
+
+Entropy-regularised transport.  Cuturi (2013, eq. 2) defines the plan
 
 .. math::
 
-    \\mathrm{OT}_\\varepsilon(p, q) \\;=\\;
+    P^\\lambda = \\operatorname*{argmin}_{P \\in U(r, c)}
+        \\langle P, M \\rangle - \\tfrac{1}{\\lambda} h(P),
+    \\qquad h(P) = -\\sum_{ij} P_{ij} \\log P_{ij} ,
+
+and Feydy et al. (2019, eq. 1) the cost
+
+.. math::
+
+    \\mathrm{OT}_\\varepsilon(\\alpha, \\beta) =
+        \\min_{\\pi_1 = \\alpha,\\ \\pi_2 = \\beta}
+        \\int C\\,\\mathrm d\\pi
+        + \\varepsilon\\,\\mathrm{KL}(\\pi\\,|\\,\\alpha \\otimes \\beta).
+
+This module evaluates, with :math:`\\varepsilon = 1/\\lambda`,
+
+.. math::
+
+    \\mathrm{OT}^{\\#}_\\varepsilon(p, q) =
         \\min_{\\Pi \\in \\Pi(p, q)} \\sum_{ij} C_{ij}\\,\\Pi_{ij}
-        + \\varepsilon\\sum_{ij} \\Pi_{ij}\\bigl(\\log \\Pi_{ij} - 1\\bigr),
+        + \\varepsilon \\sum_{ij} \\Pi_{ij}\\bigl(\\log \\Pi_{ij} - 1\\bigr),
 
-solved by Sinkhorn iterations (matrix-scaling on
-:math:`K_{ij} = e^{-C_{ij}/\\varepsilon}`) in the log domain, run until the
-dual potentials stop changing.  The time grid is mapped to :math:`[0, 1]`,
-so :math:`\\varepsilon` is relative to the squared trace duration.
+which has the minimiser of Cuturi (2013), eq. 2, and equals Feydy et al.
+(2019), eq. 1, minus :math:`\\varepsilon\\,(1 + H(p) + H(q))`, where
+:math:`H(p) = -\\sum_i p_i \\log p_i`.
 
-The *Sinkhorn divergence* (Feydy et al. 2019)
+Dual potentials.  The optimal plan is
+:math:`\\Pi_{ij} = \\exp((f_i + g_j - C_{ij})/\\varepsilon)`
+(Feydy et al. 2019, eq. 9, with the potentials shifted by
+:math:`\\varepsilon \\log p_i` and :math:`\\varepsilon \\log q_j`).  The
+potentials are found by alternating the two optimality conditions
 
 .. math::
 
-    S_\\varepsilon(p, q) = \\mathrm{OT}_\\varepsilon(p, q) - \\tfrac{1}{2}\\mathrm{OT}_\\varepsilon(p, p) - \\tfrac{1}{2}\\mathrm{OT}_\\varepsilon(q, q)
+    g_j = \\varepsilon \\log q_j
+        - \\varepsilon\\,\\mathrm{LSE}_i\\bigl((f_i - C_{ij})/\\varepsilon\\bigr),
+    \\qquad
+    f_i = \\varepsilon \\log p_i
+        - \\varepsilon\\,\\mathrm{LSE}_j\\bigl((g_j - C_{ij})/\\varepsilon\\bigr)
 
-is a *true* divergence (non-negative, zero iff :math:`p=q`) and is what
-we return by default (``debiased=True``).  Setting ``debiased=False``
-returns the raw :math:`\\mathrm{OT}_\\varepsilon`.
+(Feydy et al. 2019, eqs. 20-22, in the shifted potentials), until the largest
+change of a potential over one sweep is below ``tol``.  The log-sum-exp is
+taken after subtracting the maximum, as in the dual-variable iteration quoted
+by Schmitzer (2019, eq. 3.1).  At the optimum
+
+.. math::
+
+    \\mathrm{OT}^{\\#}_\\varepsilon(p, q) =
+        \\langle f, p \\rangle + \\langle g, q \\rangle - \\varepsilon ,
+
+the counterpart of :math:`\\mathrm{OT}_\\varepsilon = \\langle \\alpha, f \\rangle
++ \\langle \\beta, g \\rangle` (Feydy et al. 2019, eqs. 13 and 23).
+
+Sinkhorn divergence.  With ``debiased=True`` (default) the value is
+
+.. math::
+
+    S_\\varepsilon(p, q) = \\mathrm{OT}_\\varepsilon(p, q)
+        - \\tfrac12 \\mathrm{OT}_\\varepsilon(p, p)
+        - \\tfrac12 \\mathrm{OT}_\\varepsilon(q, q)
+    \\quad\\text{(Feydy et al. 2019, eq. 3)},
+
+which is non-negative and zero only for :math:`p = q` (Feydy et al. 2019,
+eqs. 5-6) and tends to the unregularised transport cost as
+:math:`\\varepsilon \\to 0` (eq. 4).  The entropy terms that separate
+:math:`\\mathrm{OT}^{\\#}_\\varepsilon` from :math:`\\mathrm{OT}_\\varepsilon`
+cancel in this combination, so the value is that of eq. 3.  The value is
+multiplied by the squared trace duration :math:`((n_t - 1)\\Delta t)^2`.
+
+Gradient.  The potentials are computed without building a graph and are held
+fixed in the backward pass, as recommended in Feydy et al. (2019),
+section 3.2.  The derivative with respect to the distributions is then the
+potential itself (Feydy et al. 2019, eq. 15), and for the divergence
+
+.. math::
+
+    \\partial_{\\alpha_i} S_\\varepsilon = f_i - p_i
+    \\quad\\text{(Feydy et al. 2019, eq. 26)},
+
+where :math:`p_i` in eq. 26 denotes the potential of the symmetric problem
+:math:`\\mathrm{OT}_\\varepsilon(\\alpha, \\alpha)`.  The shifted potentials
+used here give the same derivative up to a constant, which the unit-mass
+normalisation removes.
+
+Differences from the paper
+--------------------------
+* The regulariser is the entropy of the plan relative to the counting
+  measure (the form of Cuturi 2013, eq. 2), not relative to
+  :math:`\\alpha \\otimes \\beta` (Feydy et al. 2019, eq. 1).  The divergence
+  :math:`S_\\varepsilon` is not affected.
+* ``debiased=False`` returns :math:`\\mathrm{OT}^{\\#}_\\varepsilon(p, q)`
+  times the squared duration.  This is neither the Sinkhorn distance
+  :math:`\\langle P^\\lambda, M \\rangle` of Cuturi (2013), eq. 2 (transport
+  cost only), nor :math:`\\mathrm{OT}_\\varepsilon` of Feydy et al. (2019),
+  eq. 1; it differs from the latter by
+  :math:`-\\varepsilon\\,(1 + H(p) + H(q))`, which depends on the synthetic
+  data, and it can be negative.
+* The symmetric terms :math:`\\mathrm{OT}(p, p)` and :math:`\\mathrm{OT}(q, q)`
+  are solved with the same alternating loop, not with the symmetric update of
+  Feydy et al. (2019), eq. 25.  The fixed point is the same.
+* The loop stops on the largest absolute change of a potential (``tol``,
+  default ``1e-9``) or after ``max_iter`` sweeps (default 2000), with a
+  warning in the second case.  Feydy et al. (2019) monitor the L1 norm of the
+  updates; Cuturi (2013), algorithm 1, iterates the scaling vectors of
+  :math:`K = e^{-\\lambda M}` until they stop changing.
+* The time axis is normalised to :math:`[0, 1]`, so ``epsilon`` is
+  dimensionless (relative to the squared trace duration) and does not depend
+  on ``dt`` or on the trace length.  The result is rescaled to squared time
+  units and tends to :math:`W_2^2` for small ``epsilon``, without the factor
+  :math:`\\tfrac12` of :class:`sweepx.loss.Wasserstein2Loss`.
+* The papers compare probability measures.  Traces are made positive and
+  scaled to unit mass as in Yang et al. (2018), eq. 27 (``"linear"``), or by
+  ``"square"``, ``"abs"``, ``"exp"``.  With ``c=None`` the constant of the
+  linear transform is taken from the data of the call and stays in the
+  autograd graph.
+* The mask is applied as a mute and fully masked traces are skipped.
+  ``reduction="mean"`` averages over the live traces.
+
+Equation numbers follow the arXiv versions (Cuturi: arXiv:1306.0895; Feydy
+et al.: arXiv:1810.08278; Schmitzer: arXiv:1610.06519; Yang et al.:
+arXiv:1612.05075).
 
 References
 ----------
 * Cuturi, M. (2013). *Sinkhorn distances: lightspeed computation of
-  optimal transport.*  NeurIPS 26.  arXiv:1306.0895.
+  optimal transport.*  **Advances in Neural Information Processing Systems**
+  26.  arXiv:1306.0895
 * Feydy, J., Séjourné, T., Vialard, F.-X., Amari, S., Trouvé, A. &
   Peyré, G. (2019). *Interpolating between optimal transport and MMD
-  using Sinkhorn divergences.*  AISTATS 22, 2681-2690.
-  arXiv:1810.08278.
-* Schmitzer, B. (2019). *Stabilised sparse scaling algorithms for entropy
-  regularised transport problems.*  SIAM J. Sci. Comput. 41 (3),
+  using Sinkhorn divergences.*  **AISTATS**, PMLR 89, 2681-2690.
+  arXiv:1810.08278
+* Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for entropy
+  regularized transport problems.*  **SIAM J. Sci. Comput.** 41 (3),
   A1443-A1481.  doi:10.1137/16M1106018
+* Yang, Y., Engquist, B., Sun, J. & Hamfeldt, B. F. (2018). *Application
+  of optimal transport and the quadratic Wasserstein metric to
+  full-waveform inversion.*  **Geophysics** 83 (1), R43-R62.
+  doi:10.1190/geo2016-0663.1
 """
 
 from __future__ import annotations
@@ -50,6 +159,8 @@ from .base import BaseFWILoss
 
 
 def _log_sum_exp(a: torch.Tensor, dim: int) -> torch.Tensor:
+    # Feydy et al. 2019, eq. 22, with the maximum subtracted first
+    # (Schmitzer 2019, eq. 3.1).
     m, _ = a.max(dim=dim, keepdim=True)
     return (m.squeeze(dim) + torch.log((a - m).exp().sum(dim=dim) + 1e-30))
 
@@ -75,7 +186,10 @@ def _sinkhorn_potentials(
     Returns
     -------
     ``(f, g, converged)``: the dual potentials, ``(N, nt)`` each, of the
-    plan :math:`\\Pi_{ij} = \\exp((f_i + g_j - C_{ij})/\\varepsilon)`.
+    plan :math:`\\Pi_{ij} = \\exp((f_i + g_j - C_{ij})/\\varepsilon)`
+    (Feydy et al. 2019, eq. 9; these potentials are those of the paper plus
+    :math:`\\varepsilon \\log p` and :math:`\\varepsilon \\log q`).  Each
+    sweep applies Feydy et al. (2019), eqs. 21 and 20, in that order.
     """
     log_p = torch.log(p.clamp_min(1e-30))
     log_q = torch.log(q.clamp_min(1e-30))
@@ -85,8 +199,10 @@ def _sinkhorn_potentials(
     converged = False
     for _ in range(max_iter):
         a = K.unsqueeze(0) + (f / epsilon).unsqueeze(-1)        # (N, nt, nt)
+        # Feydy et al. 2019, eq. 21 (g includes eps * log q).
         g_new = epsilon * (log_q - _log_sum_exp(a, dim=-2))
         b = K.unsqueeze(0) + (g_new / epsilon).unsqueeze(-2)    # (N, nt, nt)
+        # Feydy et al. 2019, eq. 20 (f includes eps * log p).
         f_new = epsilon * (log_p - _log_sum_exp(b, dim=-1))
         change = max(float((f_new - f).abs().max()), float((g_new - g).abs().max()))
         f, g = f_new, g_new
@@ -103,20 +219,27 @@ def _entropic_ot(
     """Entropic OT value per row, differentiable with respect to ``p``, ``q``.
 
     The value is the dual objective at the converged potentials,
-    :math:`\\langle f, p\\rangle + \\langle g, q\\rangle - \\varepsilon`,
-    which equals the primal
+    :math:`\\langle f, p\\rangle + \\langle g, q\\rangle - \\varepsilon`
+    (the counterpart of Feydy et al. 2019, eqs. 13 and 23, for the shifted
+    potentials), which equals the primal
     :math:`\\sum_{ij}\\Pi_{ij}C_{ij} + \\varepsilon\\sum_{ij}\\Pi_{ij}(\\log\\Pi_{ij}-1)`.
+    It is Feydy et al. (2019), eq. 1, minus
+    :math:`\\varepsilon\\,(1 + H(p) + H(q))`.
     The potentials are held fixed in the backward pass: at the optimum the
-    derivative with respect to ``p`` is ``f`` (Feydy et al. 2019, eq. 26),
-    so nothing is back-propagated through the iterations.
+    derivative with respect to ``p`` is ``f`` and that with respect to ``q``
+    is ``g`` (Feydy et al. 2019, eq. 15), which gives eq. 26 for the debiased
+    combination, so nothing is back-propagated through the iterations
+    (Feydy et al. 2019, section 3.2).
     """
     with torch.no_grad():
         f, g, converged = _sinkhorn_potentials(p, q, C, epsilon, max_iter, tol)
+    # Feydy et al. 2019, eq. 23, for the shifted potentials (hence - epsilon).
     return (f * p).sum(dim=-1) + (g * q).sum(dim=-1) - epsilon, converged
 
 
 class SinkhornLoss(BaseFWILoss):
-    """Sinkhorn / entropic-OT FWI misfit.
+    """Sinkhorn divergence :math:`S_\\varepsilon` between positive, normalised
+    traces (Feydy et al. 2019, eq. 3), with the gradient of eq. 26.
 
     The time axis is mapped to :math:`[0, 1]` before the cost matrix
     :math:`C_{ij} = (t_i - t_j)^2` is built, so ``epsilon`` is dimensionless
@@ -137,13 +260,23 @@ class SinkhornLoss(BaseFWILoss):
         sweep, in the units of the normalised cost.  A warning is issued
         when ``max_iter`` is reached first.
     positive
-        Positive transform applied to each signed trace.
+        Positive transform applied to each signed trace before it is scaled
+        to unit mass (``"linear"``: Yang et al. 2018, eq. 27).
+    c
+        Constant of the ``"linear"`` transform.  ``None`` takes the largest
+        absolute amplitude of the synthetic and observed live traces of the
+        call, plus ``1e-6``; this value stays in the autograd graph.
     dt
         Sampling interval, used for the units of the result.
     debiased
         If ``True`` (default) return the Sinkhorn divergence
-        :math:`S_\\varepsilon`; otherwise the entropic OT value
-        :math:`\\mathrm{OT}_\\varepsilon` defined in the module docstring.
+        :math:`S_\\varepsilon` (Feydy et al. 2019, eq. 3); otherwise the
+        entropic OT value :math:`\\mathrm{OT}^{\\#}_\\varepsilon` defined in
+        the module docstring, which is not Feydy et al. (2019), eq. 1, and
+        not the Sinkhorn distance of Cuturi (2013), eq. 2.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
+        are masked everywhere are skipped.
     """
 
     def __init__(
@@ -201,6 +334,7 @@ class SinkhornLoss(BaseFWILoss):
         if self.debiased:
             OTpp, ok_p = _entropic_ot(p, p, *args)
             OTqq, ok_q = _entropic_ot(q, q, *args)
+            # Feydy et al. 2019, eq. 3.
             per_trace = per_trace - 0.5 * (OTpp + OTqq)
             ok = ok and ok_p and ok_q
         if not ok:
@@ -229,6 +363,7 @@ def sinkhorn_loss(
     debiased: bool = True,
     reduction: str = "mean",
 ) -> torch.Tensor:
+    """Functional form of :class:`SinkhornLoss`."""
     return SinkhornLoss(
         epsilon=epsilon,
         max_iter=max_iter,

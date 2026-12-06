@@ -1,47 +1,112 @@
-"""Optimal Transport of the Matching Filter (OTMF) misfit.
+"""Matching-filter moment misfit after the OTMF of Sun & Alkhalifah (2019).
 
-Sun & Alkhalifah (2019) combine the matching-filter / adaptive-
-waveform-inversion idea with optimal transport.  For each trace:
+Sun & Alkhalifah (2019b) define a matching filter :math:`w` between the
+measured data :math:`d` and the predicted data :math:`p`,
 
-1. Compute the **Wiener matching filter** :math:`w(\\tau)` so that
-   :math:`d_{\\mathrm s}\\!\\ast\\!w \\approx d_{\\mathrm o}` (regularised Wiener
-   filter, same as in :class:`sweepx.loss.AWILoss`).
-2. Preprocess :math:`w` to a non-negative density :math:`\\hat w(\\tau)` (by
-   squaring, taking absolute value, or shifting; see ``positive``).
-3. Measure the Wasserstein distance between :math:`\\hat w` and the *Dirac
-   delta at zero lag* :math:`\\delta_0(\\tau)`.  For a 1-D probability
-   density on :math:`[-T, T]`, the squared Wasserstein-2 distance to
-   :math:`\\delta_0` is the second moment of :math:`\\hat w`:
+.. math::
 
-   .. math::
+    d * w = p \\quad\\text{(Sun \\& Alkhalifah 2019b, eq. 7)}, \\qquad
+    w = \\mathcal F^{-1}\\!\\left[
+        \\frac{\\mathcal F[p]\\,\\overline{\\mathcal F[d]}}
+             {\\mathcal F[d]\\,\\overline{\\mathcal F[d]} + \\epsilon}\\right]
+        \\quad\\text{(eq. 8)},
 
-       W_2^2(\\hat w, \\delta_0) = \\int \\tau^2 \\,\\hat w(\\tau)\\,\\mathrm d\\tau,
+turn it into a probability distribution,
 
-   and the 1-Wasserstein distance is the **first absolute moment**:
+.. math::
 
-   .. math::
+    \\tilde w = w^2 / \\|w\\|_2^2 \\quad\\text{(eq. 10)},
 
-       W_1(\\hat w, \\delta_0) = \\int |\\tau|\\,\\hat w(\\tau)\\,\\mathrm d\\tau.
+and, with the lag interval :math:`[-T, T]` mapped to :math:`[0, 1]`, measure
+its Wasserstein distance to a delta function at zero lag,
 
-   The OTMF misfit is one of these moments, summed over traces.
+.. math::
 
-The resulting objective is convex in the time shift (Sun & Alkhalifah
-2019, fig. 4) — unlike a direct L2 misfit, the matching-filter
-formulation absorbs amplitude / waveform discrepancies, and the
-Wasserstein distance to the delta gives a quadratic convex penalty in
-the *kinematic* shift.
+    J_{\\mathrm{OTMF}} = W_2^2(\\tilde w, \\delta)
+        = \\frac{\\int_0^1 |t - \\Delta^{-1}(\\tilde W(t))|^2\\, w^2(t)\\,dt}
+               {\\|w\\|_2^2}
+        \\quad\\text{(eq. 11)},
+
+where :math:`\\Delta` and :math:`\\tilde W` are the cumulative distributions of
+the target and of :math:`\\tilde w` (eq. 12).  In practice the target is a
+narrow Gaussian or the band-limited delta
+:math:`\\delta_{\\mathrm{appro}} = \\mathcal F^{-1}[|\\mathcal F[d]|^2 /
+(|\\mathcal F[d]|^2 + \\epsilon)]` (eq. 13).  When
+:math:`\\Delta^{-1}(\\tilde W(t))` is the constant 0.5, i.e. the target is an
+exact delta, eq. 11 becomes
+
+.. math::
+
+    J_{\\mathrm{AWI}} = \\int_0^1 (t - 0.5)^2\\, \\tilde w(t)\\,dt
+        \\quad\\text{(eq. 20)},
+
+which the paper identifies with the AWI functional (eqs. 19-20 and the text
+after eq. 20).
+
+This module evaluates, per trace,
+
+.. math::
+
+    W(\\omega) = \\frac{\\overline{S}\\,O}{|S|^2 + \\epsilon \\max_\\omega |S|^2},
+    \\qquad \\hat w = \\frac{g(w)}{\\sum_\\tau g(w)}, \\qquad
+    J = \\sum_\\tau \\tau^2\\, \\hat w(\\tau) \\;\\;(\\texttt{order=2}),
+    \\quad J = \\sum_\\tau |\\tau|\\, \\hat w(\\tau) \\;\\;(\\texttt{order=1}),
+
+with :math:`S`, :math:`O` the spectra of the synthetic and observed traces and
+:math:`g` the ``positive`` transform (default :math:`g(w) = w^2`, eq. 10).
+These are :math:`W_2^2` and :math:`W_1` between :math:`\\hat w` and an exact
+delta at zero lag.
+
+Differences from the paper
+--------------------------
+* Target.  The target is the exact delta, so the distance is a moment of
+  :math:`\\hat w` and no cumulative distribution or quantile function is
+  computed.  With ``order=2`` and ``positive="square"`` this is eq. 20, not
+  eq. 11 with the Gaussian or band-limited target of eq. 13, and the value is
+  twice that of :class:`sweepx.loss.AWILoss` with the same ``dt`` and
+  ``epsilon``.  Identical traces give a small positive value; eq. 11 with the
+  target of eq. 13 gives zero.
+* Direction.  The filter maps the synthetic onto the observed trace (divided
+  by the synthetic spectrum).  Eqs. 7-8 map the measured onto the predicted
+  data (divided by the measured spectrum).
+* Stabiliser.  ``epsilon`` times the peak of :math:`|S|^2` of each trace,
+  default ``epsilon = 1e-4``; it depends on the synthetic and is
+  differentiated.  The paper uses 10 % of the peak of
+  :math:`|\\mathcal F[d]|^2` (text after eq. 8).
+* Lag axis.  :math:`\\tau` is in seconds over ``-nt, ..., nt - 1`` samples and
+  is not mapped to :math:`[0, 1]`; the value is :math:`(2\\,nt\\,dt)^2` times
+  that on the unit interval (``order=2``).  The spectral division is circular
+  on traces zero-padded to ``2 * nt`` samples.
+* ``order=1`` (first absolute moment) is not in the paper.  Adaptive
+  traveltime inversion (Sun & Alkhalifah 2019a, eq. 12) uses the square of
+  the mean lag :math:`\\int t\\,w^2 dt / \\|w\\|_2^2` instead; it is not
+  implemented here.
+* ``positive``.  The paper squares the filter (eq. 10) and mentions the
+  envelope and exponential encoding as alternatives.  ``"abs"`` and
+  ``"linear"`` are not in the paper; the envelope is not available.  For
+  ``"linear"`` with ``c=None`` the shift is the largest :math:`|w|` of the
+  whole batch plus ``1e-6`` and is differentiated.  ``"exp"`` is applied to
+  the unscaled filter, so the result depends on the filter amplitude.
+* ``reduction="mean"`` (default) averages the per-trace values.
+* ``mask`` is applied as a mute to both traces before the filter is
+  computed; traces that are masked everywhere are left out.
+* The stereo regulariser of Sun & Alkhalifah (2019c) is not implemented.
+
+Equation numbers follow the KAUST repository post-prints of Sun & Alkhalifah
+(2019a, 2019b).
 
 References
 ----------
-* Sun, B. & Alkhalifah, T. (2019). *Adaptive traveltime inversion.*
-  **Geophysics** 84 (4), U13-U29.  doi:10.1190/geo2018-0595.1
-* Sun, B. & Alkhalifah, T. (2019). *The application of an optimal
-  transport to a preconditioned data matching function for robust
-  waveform inversion.* **Geophysics** 84 (6), R923-R945.
-  doi:10.1190/geo2018-0413.1
-* Sun, B. & Alkhalifah, T. (2019). *Stereo optimal transport of the
-  matching filter.*  SEG Tech. Progr. Expanded Abstracts, pp. 1505-1509.
+* Sun, B. & Alkhalifah, T. (2019a). *Adaptive traveltime inversion.*
+  **Geophysics** 84 (4), U13-U29. doi:10.1190/geo2018-0595.1
+* Sun, B. & Alkhalifah, T. (2019b). *The application of an optimal transport
+  to a preconditioned data matching function for robust waveform inversion.*
+  **Geophysics** 84 (6), R923-R945. doi:10.1190/geo2018-0413.1
+* Sun, B. & Alkhalifah, T. (2019c). *Stereo optimal transport of the matching
+  filter.* SEG Tech. Progr. Expanded Abstracts, pp. 1505-1509.
   doi:10.1190/segam2019-3199662.1
+* Warner, M. & Guasch, L. (2016). *Adaptive waveform inversion: Theory.*
+  **Geophysics** 81 (6), R429-R445. doi:10.1190/geo2015-0387.1
 """
 
 from __future__ import annotations
@@ -53,21 +118,31 @@ from .base import BaseFWILoss
 
 
 class OTMFLoss(BaseFWILoss):
-    """Optimal Transport of the Matching Filter misfit (Sun & Alkhalifah 2019).
+    """Moment of the matching-filter distribution about zero lag.
+
+    With the defaults this is Sun & Alkhalifah (2019b), eq. 20 (exact delta
+    target), not their eq. 11 with a band-limited target; see the module
+    docstring.
 
     Parameters
     ----------
     dt
         Sampling interval in seconds.
     epsilon
-        Tikhonov stabiliser for the Wiener filter, relative to
-        :math:`\\max_\\omega |D_{\\mathrm s}|^2`.
+        Stabiliser of the spectral division, relative to the peak of the
+        power spectrum of each synthetic trace.  Default 1e-4.
     positive
-        Positive transform mapping the Wiener filter :math:`w` to a
-        non-negative density.  Default ``"square"``.
+        Transform that maps the filter :math:`w` to a non-negative signal:
+        ``"square"`` (default; eq. 10), ``"abs"``, ``"linear"`` or ``"exp"``.
+    c
+        Shift for ``positive="linear"``.  ``None`` uses the largest
+        :math:`|w|` of the batch plus ``1e-6``.
     order
-        ``1`` for :math:`W_1(\\hat w, \\delta_0) = \\int |\\tau|\\hat w`,
-        ``2`` for :math:`W_2^2(\\hat w, \\delta_0) = \\int \\tau^2\\hat w`.
+        ``2`` (default) for :math:`\\sum_\\tau \\tau^2 \\hat w(\\tau)`,
+        ``1`` for :math:`\\sum_\\tau |\\tau| \\hat w(\\tau)`.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute to both
+        data sets; traces that are masked everywhere are left out.
     """
 
     def __init__(
@@ -101,7 +176,8 @@ class OTMFLoss(BaseFWILoss):
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
-        # ---- Wiener matching filter (same recipe as AWILoss) -------------
+        # ---- matching filter, synthetic -> observed (same as AWILoss) -----
+        # Eq. 8 has the opposite direction (divided by the measured data).
         n_pad = 2 * nt
         S = torch.fft.rfft(s, n=n_pad)
         O = torch.fft.rfft(o, n=n_pad)
@@ -117,14 +193,14 @@ class OTMFLoss(BaseFWILoss):
             # Kept in the graph: the constant depends on the synthetic.
             c_param = w.abs().max() + 1e-6
         wp = positive_transform(w, method=self.positive, c=c_param)
-        wp = normalize_density(wp, dim=-1)
+        wp = normalize_density(wp, dim=-1)                    # eq. 10
 
         # ---- moment-of-density wrt delta_0 -------------------------------
         lag = (torch.arange(n_pad, device=s.device, dtype=s.dtype) - n_pad // 2) * self.dt
         if self.order == 2:
-            per_trace = (lag * lag * wp).sum(dim=-1)
+            per_trace = (lag * lag * wp).sum(dim=-1)          # eq. 20, lag in s
         else:
-            per_trace = (lag.abs() * wp).sum(dim=-1)
+            per_trace = (lag.abs() * wp).sum(dim=-1)          # not in the paper
 
         return self._reduce_traces(per_trace, _index, _ntr)
 

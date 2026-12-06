@@ -1,45 +1,65 @@
-# Local-similarity (Fomel) misfit
+# Local-similarity (windowed-correlation) misfit
+
+`LocalSimilarityLoss` evaluates the correlation coefficient of the synthetic
+and the observed trace in a sliding Gaussian window and penalises its
+departure from one.  It is related to, but not the same as, the local
+similarity attribute of Fomel (2007).
 
 ## Definition
 
-Fomel (2007) introduces the *local similarity* attribute: a windowed
-normalised cross-correlation that varies smoothly in time:
+$S$ denotes the convolution with a unit-sum Gaussian of standard deviation
+`sigma_samples`; $s$ and $o$ are the synthetic and observed traces.
 
-$$
-\gamma_\sigma(\tau) \;=\;
-\frac{\sum_t w_\sigma(t-\tau)\,d_{\mathrm s}(t)\,d_{\mathrm o}(t)}
-     {\sqrt{\sum_t w_\sigma(t-\tau)\,d_{\mathrm s}^2(t)\,\cdot\,\sum_t w_\sigma(t-\tau)\,d_{\mathrm o}^2(t)}},
-$$
+| Quantity | Formula | Paper |
+|---|---|---|
+| Correlation coefficient | $\gamma = \dfrac{\langle a,b\rangle}{\sqrt{\langle a,a\rangle\langle b,b\rangle}}$ | Fomel 2007, eq. 8 |
+| Windowed correlation (computed) | $\gamma(t) = \dfrac{S[s\,o](t)}{\sqrt{\max\bigl(S[s^2](t)\,S[o^2](t),\,\epsilon\bigr)}}$ | eq. 8 with the dot products taken in a Gaussian window; not a numbered equation of the paper |
+| Local similarity of the paper (not computed) | $c_1 c_2$, with $c_1 = [\lambda^2 I + S(A^TA-\lambda^2 I)]^{-1}SA^Tb$ and $c_2 = [\lambda^2 I + S(B^TB-\lambda^2 I)]^{-1}SB^Ta$ | Fomel 2007, eqs. 12 and 13 |
+| Energy weight | $w(t) = \dfrac{S[s^2](t)\,S[o^2](t)}{\max_t S[s^2](t)\,S[o^2](t)}$ | not in the paper |
+| Misfit, per sample | $\tfrac12\,w(t)\,\bigl(1-\gamma(t)\bigr)^2$ | not in the paper |
 
-with $w_\sigma$ a Gaussian window of half-width $\sigma$ samples.  The
-implementation evaluates the three sliding sums by 1-D convolution with
-the same Gaussian kernel (replicate-padded so the result has the input
-length).
+The energy weight removes the contribution of windows in which either trace
+is silent (there $\gamma = 0$ and $(1-\gamma)^2 = 1$).  It depends on the
+synthetic data and is differentiated with the rest of the loss.
 
-The FWI misfit is
+Equation numbers follow the Madagascar reproducible version of the paper.
 
-$$
-\mathcal J_{\mathrm{LS}}(m) \;=\; \tfrac12 \sum_{\text{trace}}\sum_\tau w_\sigma^E(\tau)\,(1-\gamma_\sigma(\tau))^2,
-$$
+## Differences from the paper
 
-with an *energy weight* $w_\sigma^E(\tau) = \tfrac{(d_{\mathrm s}^2\!\ast\!w_\sigma)(\tau)\cdot(d_{\mathrm o}^2\!\ast\!w_\sigma)(\tau)}{\max_\tau\!(\cdot)}$
-that down-weights silent regions of the trace (so the boundaries do not
-contribute spurious (1-0)² = 1 to the misfit).
+* Fomel (2007) defines the local similarity as the component-wise product
+  $c_1c_2$ of two shaping-regularised inversions (eqs. 12 and 13), the local
+  form of $\gamma^2 = \gamma_1\gamma_2$ (eqs. 9–11).  Eqs. 12 and 13 are not
+  solved here.  The loss uses the sliding-window form of eq. 8, which is a
+  different quantity in general.  Its numerator $S[s\,o]$ is the smoothed
+  product $SA^Tb$ that the paper identifies as the first conjugate-gradient
+  iterate of eqs. 12–13 (text after eq. 13).
+* $\gamma(t)$ keeps its sign, so a polarity reversal gives $\gamma=-1$;
+  $c_1c_2$ is the analogue of $\gamma^2$.
+* $S$ is a Gaussian truncated at four standard deviations, applied with
+  replicate padding of the product series.  The shaping operator in the
+  paper's example (after eq. 7) is a triangle smoother.
+* The paper defines an attribute and no misfit function.  The misfit
+  $\tfrac12 w(1-\gamma)^2$ and the energy weight are not taken from it.
+* `eps` (default `1e-12`) is a floor on $S[s^2]\,S[o^2]$, a fourth power of
+  the amplitude.  For data with amplitudes of about `1e-3` or less the floor
+  is active, $\gamma$ is reduced and the loss is no longer independent of the
+  amplitude; scale the data or lower `eps`.
+* `reduction="mean"` (default) averages over all samples of the traces that
+  are not fully masked.
+* The mask is applied as a mute to both data sets before the windows are
+  formed; traces that are masked everywhere are left out.
 
 ## Properties
 
-* **Amplitude-invariant per window**: scaling either signal by any
-  positive constant leaves $\gamma_\sigma(\tau)$ unchanged.  Tested
-  explicitly.
-* **Time-localised**: a brief flipped-polarity window contributes
-  strongly to the misfit, whereas the *global* NCC averages it down to
-  almost nothing.
+* Scaling either signal by a positive constant leaves $\gamma(t)$ and $w(t)$
+  unchanged as long as the `eps` floor is not active.
+* A short window of reversed polarity contributes more to this loss than to
+  the whole-trace correlation of `GlobalCorrelationLoss`.
 
 ## When to use
 
-* Time-lapse FWI where you want to localise the residual in time.
-* As an attribute / monitoring quantity to *visualise* the misfit
-  alongside the inversion.
+* Time-lapse FWI where the residual should be localised in time.
+* As an attribute to display next to the inversion.
 
 ## API
 
@@ -53,10 +73,11 @@ local_similarity_loss(syn, obs, sigma_samples=8.0)
 
 `tests/loss/test_local_similarity.py` checks:
 
-* zero for identical inputs (with energy-weighted boundary handling),
+* zero for identical inputs,
 * invariance under per-trace amplitude scaling,
-* monotone growth with small shifts,
-* a brief polarity flip is *more* visible to local than to global NCC,
+* growth with small shifts,
+* a brief polarity flip is more visible to this loss than to the global
+  correlation,
 * gradients flow,
 * parameter validation.
 

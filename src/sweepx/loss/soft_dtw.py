@@ -1,39 +1,82 @@
-"""Soft-DTW (dynamic time warping) FWI misfit (Cuturi & Blondel 2017).
+"""Soft-DTW (differentiable dynamic time warping) misfit.
 
-Soft-DTW is a smoothed version of classical Dynamic Time Warping that
-makes the warping cost *differentiable*:
+With the generalised minimum
 
 .. math::
 
-    \\mathrm{sDTW}_\\gamma(d_s, d_o) \\;=\\; -\\gamma\\,\\log\\!\\sum_{A \\in \\mathcal A}
-        \\exp\\!\\bigl(-\\tfrac{1}{\\gamma}\\,\\langle A, \\Delta\\rangle\\bigr),
+    \\min{}^\\gamma\\{a_1, \\dots, a_n\\} = -\\gamma \\log \\sum_{i=1}^{n} e^{-a_i/\\gamma}
+    \\quad\\text{(Cuturi \\& Blondel 2017, section 2.1; Chen et al. 2022, eq. 3)},
 
-where :math:`\\Delta_{ij} = (d_s(t_i) - d_o(t_j))^2` is the pointwise cost
-and :math:`\\mathcal A` is the set of monotone alignment paths.  As
-:math:`\\gamma \\to 0^+` we recover the classical DTW; as
-:math:`\\gamma \\to \\infty` we recover :math:`-\\gamma\\log|\\mathcal A|` + a
-soft-min of all path costs.
+soft-DTW between two series is
 
-This package implements the **O(nt^2)** time, **O(nt^2)** memory forward
-recursion of Cuturi & Blondel (2017, alg. 1).  Gradients are obtained
-automatically via PyTorch autograd through the soft-min recursion.
+.. math::
 
-Soft-DTW has been used as a differentiable FWI misfit by Chen, Peter &
-Ravasi (2022) and is one of the most powerful misfits for matching
-wavetrains under unknown, **non-stationary** time warps.
+    \\mathrm{dtw}_\\gamma(x, y) = \\min{}^\\gamma\\{\\langle A, \\Delta(x, y)\\rangle,\\ A \\in \\mathcal A_{n,m}\\}
+    \\quad\\text{(Cuturi \\& Blondel 2017, section 2.1; Chen et al. 2022, eq. 2)},
+
+where :math:`\\mathcal A_{n,m}` is the set of monotone alignment matrices and
+:math:`\\Delta_{ij} = (x_i - y_j)^2` is the squared difference of two samples.
+The two definitions carry no equation number in Cuturi & Blondel (2017).
+The value is computed by the forward recursion
+
+.. math::
+
+    r_{i,j} = \\Delta_{ij} + \\min{}^\\gamma\\{r_{i-1,j-1},\\ r_{i-1,j},\\ r_{i,j-1}\\},
+    \\qquad r_{0,0} = 0,\\quad r_{i,0} = r_{0,j} = \\infty
+
+(Cuturi & Blondel 2017, algorithm 1, lines 2 and 5; Chen et al. 2022,
+eq. 5), with :math:`\\mathrm{dtw}_\\gamma = r_{n,m}`.
+
+With ``divergence=True`` (default) the value is
+
+.. math::
+
+    D_\\gamma(x, y) = \\mathrm{dtw}_\\gamma(x, y)
+        - \\tfrac12\\bigl[\\mathrm{dtw}_\\gamma(x, x) + \\mathrm{dtw}_\\gamma(y, y)\\bigr],
+
+the soft-DTW divergence attributed to Blondel, Mensch & Vert (2021).  Not
+checked against the original paper: it is not in the reference library, so no
+equation number is given, and its stated properties (non-negative, zero only
+for :math:`x = y`) have not been verified there.
+
+Differences from the paper
+--------------------------
+* The default output is the divergence :math:`D_\\gamma`, not
+  :math:`\\mathrm{dtw}_\\gamma`.  Cuturi & Blondel (2017) and Chen et al. (2022)
+  use :math:`\\mathrm{dtw}_\\gamma`, which can be negative.  ``divergence=False``
+  gives :math:`\\mathrm{dtw}_\\gamma`.
+* With ``normalize_by_length=True`` (default) the value is divided by
+  :math:`n_t`.  Neither paper has this factor.
+* The penalised distance of Chen et al. (2022), eq. 7
+  (:math:`\\varepsilon_\\gamma + \\lambda\\langle W^*, I\\rangle`), is not
+  implemented; the loss corresponds to :math:`\\lambda = 0`.
+* The gradient comes from automatic differentiation through the recursion,
+  not from the backward recursion of Cuturi & Blondel (2017), algorithm 2.
+* :math:`\\gamma` has the units of the squared amplitude and the data are not
+  normalised, so the effect of the default ``gamma=1`` depends on the
+  amplitude scale of the data.
+* The soft minimum is evaluated with ``logsumexp``, which serves the same
+  purpose as the overflow-free form of Chen et al. (2022), eq. 4.
+* The mask is applied as a mute and fully masked traces are skipped.
+  ``reduction="mean"`` averages over the live traces.
+
+Equation numbers follow the arXiv versions (Cuturi & Blondel: arXiv:1703.01541;
+Chen et al.: arXiv:2109.04402).
 
 References
 ----------
 * Cuturi, M. & Blondel, M. (2017). *Soft-DTW: a differentiable loss
-  function for time-series.*  ICML 70, 894-903.  arXiv:1703.01541
+  function for time-series.*  **ICML**, PMLR 70, 894-903.  arXiv:1703.01541
 * Chen, F., Peter, D. & Ravasi, M. (2022). *Cycle-skipping mitigation
   using misfit measurements based on differentiable dynamic time
-  warping.* **Geophysics** 87 (4), R325-R335.
-  doi:10.1190/geo2021-0598.1
+  warping.*  **Geophysics** 87 (4), R325-R335.
+  doi:10.1190/geo2021-0598.1  (arXiv:2109.04402)
+* Blondel, M., Mensch, A. & Vert, J.-P. (2021). *Differentiable divergences
+  between time series.*  **AISTATS**, PMLR 130.  (not in the reference
+  library)
 * Ma, Y. & Hale, D. (2013). *Wave-equation reflection traveltime
   inversion with dynamic warping and full-waveform inversion.*
-  **Geophysics** 78 (6), R223-R233.
-  doi:10.1190/geo2013-0004.1
+  **Geophysics** 78 (6), R223-R233.  doi:10.1190/geo2013-0004.1
 """
 
 from __future__ import annotations
@@ -47,6 +90,7 @@ def _soft_min(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor, gamma: float) -
     """Soft-min of three tensors with temperature gamma.
 
     soft-min_gamma(a, b, c) = -gamma * log(exp(-a/gamma) + exp(-b/gamma) + exp(-c/gamma))
+    (Cuturi & Blondel 2017, section 2.1; Chen et al. 2022, eq. 3).
     """
     # Stack to (N, 3) then logsumexp for numerical stability.
     stack = torch.stack([-a / gamma, -b / gamma, -c / gamma], dim=-1)
@@ -54,7 +98,8 @@ def _soft_min(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor, gamma: float) -
 
 
 def _soft_dtw_forward(D: torch.Tensor, gamma: float) -> torch.Tensor:
-    """Forward Soft-DTW recursion.
+    """Forward Soft-DTW recursion (Cuturi & Blondel 2017, algorithm 1;
+    Chen et al. 2022, eq. 5).
 
     Parameters
     ----------
@@ -68,11 +113,13 @@ def _soft_dtw_forward(D: torch.Tensor, gamma: float) -> torch.Tensor:
     ``(N,)`` Soft-DTW value per batch entry.
     """
     N, n, m = D.shape
-    # Padded DP table with +inf on the boundary so the recursion is clean.
+    # Padded DP table with +inf on the boundary and R[0, 0] = 0
+    # (Cuturi & Blondel 2017, algorithm 1, line 2).
     R = torch.full((N, n + 2, m + 2), float("inf"), device=D.device, dtype=D.dtype)
     R[:, 0, 0] = 0.0
     for i in range(1, n + 1):
         for j in range(1, m + 1):
+            # Cuturi & Blondel 2017, algorithm 1, line 5; Chen et al. 2022, eq. 5.
             R[:, i, j] = D[:, i - 1, j - 1] + _soft_min(
                 R[:, i - 1, j], R[:, i, j - 1], R[:, i - 1, j - 1], gamma
             )
@@ -80,21 +127,22 @@ def _soft_dtw_forward(D: torch.Tensor, gamma: float) -> torch.Tensor:
 
 
 class SoftDTWLoss(BaseFWILoss):
-    """Soft-DTW FWI misfit (Cuturi & Blondel 2017).
+    """Soft-DTW misfit (Cuturi & Blondel 2017, algorithm 1), by default in
+    its divergence form and divided by the trace length.
 
     Parameters
     ----------
     gamma
-        Soft-min temperature.  ``gamma -> 0`` is classical DTW (not
-        differentiable); ``gamma = 1`` (default) is the smooth Cuturi-
-        Blondel setting.
+        Soft-min temperature, in units of squared amplitude.  ``gamma -> 0``
+        tends to classical DTW (not differentiable).  Default 1.
     normalize_by_length
         If True (default), divide the per-trace cost by ``nt`` so the
-        loss does not scale with trace length.  Cuturi & Blondel define
-        Soft-DTW without this normalisation.
+        loss does not scale with trace length.  Cuturi & Blondel (2017)
+        define soft-DTW without this normalisation.
     divergence
-        If True (default), return the **soft-DTW divergence** of
-        Blondel-Mensch-Vert (2020),
+        If True (default), return the soft-DTW divergence attributed to
+        Blondel, Mensch & Vert (2021; not checked against the original
+        paper),
 
         .. math::
 
@@ -102,12 +150,13 @@ class SoftDTWLoss(BaseFWILoss):
                 - \\tfrac{1}{2}\\bigl[\\mathrm{sDTW}_\\gamma(x, x)
                 + \\mathrm{sDTW}_\\gamma(y, y)\\bigr].
 
-        This is non-negative and zero iff :math:`x=y`, which is the
-        property an FWI misfit must have.  Setting ``divergence=False``
-        returns the raw soft-DTW (Cuturi-Blondel 2017), which can be
-        negative for ``gamma > 0`` (because the soft-min mixes
-        exponentially many alignment paths, so the log-partition can
-        exceed zero).  Default ``True``.
+        which is zero for :math:`x = y`.  Setting ``divergence=False``
+        returns :math:`\\mathrm{dtw}_\\gamma` of Cuturi & Blondel (2017),
+        which can be negative for ``gamma > 0`` because the soft minimum
+        runs over all alignment paths.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
+        are masked everywhere are skipped.
     """
 
     def __init__(
@@ -131,10 +180,12 @@ class SoftDTWLoss(BaseFWILoss):
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
-        # Pointwise cost matrix Delta[i, j] = (s[i] - o[j])^2 per trace.
+        # Pointwise cost matrix Delta[i, j] = (s[i] - o[j])^2 per trace
+        # (squared Euclidean cost; Chen et al. 2022, text after eq. 1).
         D_so = (s.unsqueeze(-1) - o.unsqueeze(-2)) ** 2
 
         per_trace = _soft_dtw_forward(D_so, self.gamma)
+        # Soft-DTW divergence (Blondel et al. 2021; not checked against the paper).
         if self.divergence:
             D_ss = (s.unsqueeze(-1) - s.unsqueeze(-2)) ** 2
             D_oo = (o.unsqueeze(-1) - o.unsqueeze(-2)) ** 2
@@ -156,6 +207,7 @@ def soft_dtw_loss(
     divergence: bool = True,
     reduction: str = "mean",
 ) -> torch.Tensor:
+    """Functional form of :class:`SoftDTWLoss`."""
     return SoftDTWLoss(
         gamma=gamma,
         normalize_by_length=normalize_by_length,

@@ -188,7 +188,100 @@ completeness:
 * Chauris, H. & Plessix, R.-E. (2012). *Investigating the differential
   waveform inversion.*  74th EAGE Conference & Exhibition.
   doi:[10.3997/2214-4609.20149790](https://doi.org/10.3997/2214-4609.20149790)
+
+## J. Further references cited on the loss pages
+
 * He, L., Song, C. & Liu, C. (2026). *SSIM-FWI: Full-waveform inversion based
   on multiscale structural similarity index measure.*  Geophysics 91 (5),
   R225-R243.
   doi:[10.1190/GEO-2025-0477](https://doi.org/10.1190/GEO-2025-0477)
+* Aravkin, A. Y., Burke, J. V. & Friedlander, M. P. (2013). *Variational
+  properties of value functions.* **SIAM J. Optim.** 23 (3), 1689-1717.
+  doi:[10.1137/120899157](https://doi.org/10.1137/120899157)
+* Black, M. J. & Anandan, P. (1996). *The robust estimation of multiple
+  motions: parametric and piecewise-smooth flow fields.*  CVIU 63 (1),
+  75-104.  doi:[10.1006/cviu.1996.0006](https://doi.org/10.1006/cviu.1996.0006)
+* Blondel, M., Mensch, A. & Vert, J.-P. (2021). *Differentiable divergences
+  between time series.* **AISTATS**, PMLR 130.  (not in the reference
+  library)
+* Bunks, C., Saleck, F. M., Zaleski, S. & Chavent, G. (1995).
+  *Multiscale seismic waveform inversion.* **Geophysics** 60 (5),
+  1457-1473.
+  doi:[10.1190/1.1443880](https://doi.org/10.1190/1.1443880)
+* Chen, F., Peter, D. & Ravasi, M. (2022). *Cycle-skipping mitigation
+  using misfit measurements based on differentiable dynamic time
+  warping.* **Geophysics** 87 (4), R325-R335.
+  doi:[10.1190/geo2021-0598.1](https://doi.org/10.1190/geo2021-0598.1)
+  (arXiv:[2109.04402](https://arxiv.org/abs/2109.04402))
+* Chi, B., Dong, L. & Liu, Y. (2014). *Full waveform inversion method using
+  envelope objective function without low frequency data.*
+  **J. Appl. Geophys.** 109, 36-46.
+  doi:[10.1016/j.jappgeo.2014.07.010](https://doi.org/10.1016/j.jappgeo.2014.07.010)
+* Cuturi, M. & Blondel, M. (2017). *Soft-DTW: a differentiable loss
+  function for time-series.* **ICML**, PMLR 70, 894-903.
+  arXiv:[1703.01541](https://arxiv.org/abs/1703.01541)
+* Endres, D. M. & Schindelin, J. E. (2003). *A new metric for
+  probability distributions.* **IEEE Trans. Inf. Theory** 49 (7),
+  1858-1860.
+  doi:[10.1109/TIT.2003.813506](https://doi.org/10.1109/TIT.2003.813506)
+* Feydy, J., Séjourné, T., Vialard, F.-X., Amari, S., Trouvé, A. &
+  Peyré, G. (2019). *Interpolating between optimal transport and MMD
+  using Sinkhorn divergences.* **AISTATS**, PMLR 89, 2681-2690.
+  arXiv:[1810.08278](https://arxiv.org/abs/1810.08278)
+* Gao, Y., Tilmann, F. & Rietbrock, A. (2023). *A review of misfit functions
+  for adjoint full waveform inversion in seismology.* **Geophys. J. Int.**
+  235 (3), 2794-2827.
+  doi:[10.1093/gji/ggad372](https://doi.org/10.1093/gji/ggad372)
+* Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform
+  inversion: Practice.* **Geophysics** 84 (3), R447-R461.
+  doi:[10.1190/geo2018-0377.1](https://doi.org/10.1190/geo2018-0377.1)
+* Jonker, R. & Volgenant, A. (1987). *A shortest augmenting path
+  algorithm for dense and sparse linear assignment problems.*
+  **Computing** 38 (4), 325-340.
+  doi:[10.1007/BF02278710](https://doi.org/10.1007/BF02278710)
+* Kristeková, M., Kristek, J., Moczo, P. & Day, S. M. (2006). *Misfit
+  criteria for quantitative comparison of seismograms.* **Bull. Seismol.
+  Soc. Am.** 96 (5), 1836-1850.
+  doi:[10.1785/0120060012](https://doi.org/10.1785/0120060012)
+* Kristeková, M., Kristek, J. & Moczo, P. (2009). *Time-frequency misfit
+  and goodness-of-fit criteria for quantitative comparison of time
+  signals.* **Geophys. J. Int.** 178 (2), 813-825.
+  doi:[10.1111/j.1365-246X.2009.04177.x](https://doi.org/10.1111/j.1365-246X.2009.04177.x)
+* Lin, J. (1991). *Divergence measures based on the Shannon entropy.*
+  **IEEE Trans. Inf. Theory** 37 (1), 145-151.
+  doi:[10.1109/18.61115](https://doi.org/10.1109/18.61115)
+* Métivier, L., Brossier, R., Mérigot, Q. & Oudet, E. (2019). *A graph
+  space optimal transport distance as a generalization of Lp distances:
+  application to a seismic imaging inverse problem.* **Inverse
+  Problems** 35 (8), 085001.
+  doi:[10.1088/1361-6420/ab206f](https://doi.org/10.1088/1361-6420/ab206f)
+* Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for entropy
+  regularized transport problems.* **SIAM J. Sci. Comput.** 41 (3),
+  A1443-A1481.
+  doi:[10.1137/16M1106018](https://doi.org/10.1137/16M1106018)
+* Sun, B. & Alkhalifah, T. (2019a). *Adaptive traveltime inversion.*
+  **Geophysics** 84 (4), U13-U29.
+  doi:[10.1190/geo2018-0595.1](https://doi.org/10.1190/geo2018-0595.1)
+* Wang, Z., Bovik, A. C., Sheikh, H. R. & Simoncelli, E. P. (2004). *Image
+  quality assessment: from error visibility to structural similarity.*
+  **IEEE Trans. Image Process.** 13 (4), 600-612.
+  doi:[10.1109/TIP.2003.819861](https://doi.org/10.1109/TIP.2003.819861)
+* Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024).
+  *Differentiable Traveltime Misfit for Wave-Equation Tomography.*
+  85th EAGE Annual Conference & Exhibition, Oslo, Norway, Expanded
+  Abstracts, 1-5.
+  doi:[10.3997/2214-4609.202410170](https://doi.org/10.3997/2214-4609.202410170)
+* Warner, M. & Guasch, L. (2014). *Adaptive waveform inversion: Theory.*
+  SEG Tech. Progr. Expanded Abstracts, pp. 1089-1093.
+  doi:[10.1190/segam2014-0371.1](https://doi.org/10.1190/segam2014-0371.1)
+  (not checked against this abstract)
+* Yan, Y., Chen, X., Li, J., et al. (2024). *Multiparameter
+  shallow-seismic waveform inversion based on the Jensen-Shannon
+  divergence.* **Geophys. J. Int.** 238 (1), 132-155.
+  doi:[10.1093/gji/ggae143](https://doi.org/10.1093/gji/ggae143)
+  (not in the reference library; citation not checked)
+* Yuan, Y. O., Bozdağ, E., Ciardelli, C., Gao, F. & Simons, F. J. (2020).
+  *The exponentiated phase measurement, and objective-function
+  hybridization for adjoint waveform tomography.* **Geophys. J. Int.**
+  221 (2), 1145-1164.
+  doi:[10.1093/gji/ggaa063](https://doi.org/10.1093/gji/ggaa063)

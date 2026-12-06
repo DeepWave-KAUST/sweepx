@@ -1,29 +1,71 @@
-"""Local-similarity FWI misfit (Fomel 2007).
+"""Windowed-correlation misfit related to the local similarity of Fomel (2007).
 
-The *local similarity* attribute (Fomel 2007) is a windowed normalised
-cross-correlation that varies smoothly in time.  For two real signals
-:math:`d_s(t), d_o(t)`, define a sliding Gaussian window
-:math:`w_\\sigma(t-\\tau)` centred at :math:`\\tau` with half-width
-:math:`\\sigma`, and write
+For a synthetic trace :math:`s(t)` and an observed trace :math:`o(t)` the
+loss evaluates the correlation coefficient
 
 .. math::
 
-    \\gamma_\\sigma(\\tau) \\;=\\;
-        \\frac{\\sum_t w_\\sigma(t-\\tau)\\,d_s(t)\\,d_o(t)}
-             {\\sqrt{\\sum_t w_\\sigma(t-\\tau)\\,d_s(t)^2 \\cdot \\sum_t w_\\sigma(t-\\tau)\\,d_o(t)^2}}.
+    \\gamma = \\frac{\\langle a, b\\rangle}
+                  {\\sqrt{\\langle a, a\\rangle\\,\\langle b, b\\rangle}}
+    \\quad\\text{(Fomel 2007, eq. 8)}
 
-This is a continuous, smooth analogue of the windowed Pearson
-correlation; :math:`\\gamma_\\sigma \\in [-1, 1]` everywhere.
-
-A natural FWI misfit is
+in a sliding Gaussian window.  With :math:`S` the convolution with a
+unit-sum Gaussian of standard deviation ``sigma_samples``,
 
 .. math::
 
-    \\mathcal J_{\\mathrm{LS}}(m) \\;=\\; \\tfrac{1}{2}\\sum_{\\text{trace}}\\sum_\\tau \\bigl(1-\\gamma_\\sigma(\\tau)\\bigr)^2.
+    \\gamma(t) = \\frac{S[s\\,o](t)}
+                     {\\sqrt{\\max\\bigl(S[s^2](t)\\,S[o^2](t),\\ \\epsilon\\bigr)}},
+    \\qquad \\gamma(t) \\in [-1, 1],
 
-It is **amplitude-invariant** at every window and concentrates the
-mismatch in time-localised features instead of averaging over the
-whole trace as global NCC does.
+and the value returned per sample is
+
+.. math::
+
+    \\tfrac{1}{2}\\,w(t)\\,\\bigl(1-\\gamma(t)\\bigr)^2, \\qquad
+    w(t) = \\frac{S[s^2](t)\\,S[o^2](t)}{\\max_t S[s^2](t)\\,S[o^2](t)} .
+
+The energy weight :math:`w` removes the contribution of windows in which
+either trace is silent (there :math:`\\gamma = 0` and
+:math:`(1-\\gamma)^2 = 1`).  It depends on the synthetic data and is
+differentiated with the rest of the loss.
+
+Differences from the paper
+--------------------------
+* Fomel (2007) defines the local similarity as the component-wise product
+  :math:`c_1 c_2` of two shaping-regularised inversions,
+
+  .. math::
+
+      c_1 = [\\lambda^2 I + S(A^TA - \\lambda^2 I)]^{-1} S A^T b
+      \\quad\\text{(eq. 12)}, \\qquad
+      c_2 = [\\lambda^2 I + S(B^TB - \\lambda^2 I)]^{-1} S B^T a
+      \\quad\\text{(eq. 13)},
+
+  the local form of :math:`\\gamma^2 = \\gamma_1\\gamma_2` (eqs. 9-11).  Eqs. 12
+  and 13 are not solved here.  The loss uses the sliding-window form of
+  eq. 8, which is a different quantity in general.  Its numerator
+  :math:`S[s\\,o]` is the smoothed product :math:`S A^T b` that the paper
+  identifies as the first conjugate-gradient iterate of eqs. 12-13 (text
+  after eq. 13).
+* :math:`\\gamma(t)` keeps its sign, so a polarity reversal gives
+  :math:`\\gamma = -1`; :math:`c_1 c_2` is the analogue of :math:`\\gamma^2`.
+* :math:`S` is a Gaussian truncated at four standard deviations, applied
+  with replicate padding of the product series.  The shaping operator in the
+  paper's example (after eq. 7) is a triangle smoother.
+* The paper defines an attribute and no misfit function.  The misfit
+  :math:`\\tfrac12 w (1-\\gamma)^2` and the energy weight :math:`w` are not
+  taken from it.
+* ``eps`` (default ``1e-12``) is a floor on :math:`S[s^2]\\,S[o^2]`, a fourth
+  power of the amplitude.  For data with amplitudes of about ``1e-3`` or
+  less the floor is active, :math:`\\gamma` is reduced and the loss is no
+  longer independent of the amplitude; scale the data or lower ``eps``.
+* ``reduction="mean"`` (default) averages over all samples of the traces
+  that are not fully masked.
+* The mask is applied as a mute to both data sets before the windows are
+  formed; traces that are masked everywhere are left out.
+
+Equation numbers follow the Madagascar reproducible version of the paper.
 
 References
 ----------
@@ -39,7 +81,7 @@ from .base import BaseFWILoss
 
 
 def _gaussian_kernel(sigma_samples: float, device, dtype) -> torch.Tensor:
-    """1-D Gaussian convolution kernel with FWHM-like halfwidth.
+    """1-D Gaussian convolution kernel with standard deviation ``sigma_samples``.
 
     The kernel is truncated at +/- 4 sigma and normalised to unit sum.
     """
@@ -59,15 +101,24 @@ def _smooth(x: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
 
 
 class LocalSimilarityLoss(BaseFWILoss):
-    """Windowed-correlation FWI misfit (Fomel 2007).
+    """Energy-weighted misfit of the Gaussian-window correlation coefficient.
+
+    The correlation coefficient of Fomel (2007, eq. 8) is evaluated in a
+    sliding Gaussian window; this is not the local similarity of Fomel
+    (2007, eqs. 12-13).  See the module docstring.
 
     Parameters
     ----------
     sigma_samples
-        Half-width of the Gaussian sliding window, in samples.  Smaller
-        ``sigma`` ⇒ more local; larger ⇒ closer to the global NCC misfit.
+        Standard deviation of the Gaussian sliding window, in samples.
+        Smaller values are more local; larger values approach the
+        whole-trace correlation of :class:`GlobalCorrelationLoss`.
     eps
-        Small constant to stabilise the L2 normalisations.
+        Floor on the product of the two windowed energies (under the square
+        root) and on the peak of the energy weight.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute to both
+        data sets; traces that are masked everywhere are left out.
     """
 
     def __init__(
@@ -89,19 +140,23 @@ class LocalSimilarityLoss(BaseFWILoss):
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         k = _gaussian_kernel(self.sigma_samples, s.device, s.dtype)
 
+        # Fomel 2007, eq. 8 with the dot products taken in a Gaussian window
+        # (not eqs. 12-13).
         sx = _smooth(s * o, k)              # numerator
         ss = _smooth(s * s, k)
         oo = _smooth(o * o, k)
         denom = torch.sqrt((ss * oo).clamp_min(self.eps))
         gamma = sx / denom                  # shape (N, nt) in [-1, 1] approx
 
-        # Energy weight: only count samples where BOTH signals carry energy.
+        # Energy weight (not in Fomel 2007), kept in the graph:
+        # only count samples where BOTH signals carry energy.
         # Without this, silent-trace boundaries contribute spurious (1-0)^2 =
         # 1 to the loss because gamma = 0/sqrt(eps) -> 0 there.
         energy = ss * oo
         peak = energy.amax(dim=-1, keepdim=True).clamp_min(self.eps)
         w = energy / peak                   # in [0, 1] per sample
 
+        # Misfit of this package; Fomel 2007 defines no misfit function.
         pw = 0.5 * w * (1.0 - gamma) ** 2
         return self._reduce_traces(pw, _index, _ntr)
 

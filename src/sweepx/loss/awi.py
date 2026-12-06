@@ -1,60 +1,78 @@
-"""Adaptive Waveform Inversion (AWI) misfit, Warner & Guasch (2014, 2016).
+"""Adaptive waveform inversion (AWI) misfit of Warner & Guasch (2016).
 
-For each trace, the modelled data :math:`d_s(t)` are convolved with a
-**Wiener filter** :math:`w(\\tau)` that best maps them onto the observed
-data :math:`d_o(t)`:
-
-.. math::
-
-    w \\;=\\; \\arg\\min_{w}\\; \\bigl\\|\\, d_s \\ast w - d_o\\,\\bigr\\|_2^2
-            + \\epsilon\\,\\|w\\|_2^2.
-
-If the model is perfect we expect :math:`w` to collapse to a Kronecker
-delta at zero lag.  AWI's misfit penalises the *temporal spread* of
-:math:`w`:
+For one trace, the matching filter :math:`w` is the least-squares filter that
+turns the predicted trace :math:`p` into the observed trace :math:`d`,
 
 .. math::
 
-    \\mathcal J_{\\mathrm{AWI}}(m) \\;=\\; \\frac{1}{2}\\sum_{\\text{trace}}
-        \\frac{\\sum_{\\tau} (T(\\tau)\\,w(\\tau))^2}{\\sum_{\\tau} w(\\tau)^2},
+    w = \\arg\\min_w \\tfrac12 \\|P w - d\\|^2
+        \\quad\\text{(Warner \\& Guasch 2016, eq. 2)}, \\qquad
+    w = (P^T P)^{-1} P^T d \\quad\\text{(eq. 3)},
 
-where :math:`T(\\tau)` is a *lag penalty* (in samples or seconds), the
-canonical choice being :math:`T(\\tau)=\\tau` so that a delta at zero lag
-gives 0 misfit.
+where :math:`P` is the convolution matrix of :math:`p`.  The misfit is the
+normalised, lag-weighted energy of the filter,
 
-Implementation
---------------
-* We solve the Wiener-filter least-squares problem **in the frequency
-  domain** with Tikhonov regularisation, exactly as Warner & Guasch
-  (2016, eq. 12):
+.. math::
 
-  .. math::
+    f = \\frac12\\,\\frac{\\|T w\\|^2}{\\|w\\|^2}
+        \\quad\\text{(Warner \\& Guasch 2016, eq. 4)},
 
-      W(\\omega) \\;=\\; \\frac{\\overline{D_s(\\omega)}\\,D_o(\\omega)}
-                              {|D_s(\\omega)|^2 + \\epsilon \\overline{P}(\\omega)}.
+with :math:`T` a diagonal weight that grows with the magnitude of the lag.
+Equations 3 and 4 are the "forward AWI" of the paper.  This module evaluates
 
-  Here :math:`\\epsilon \\overline P` is the Tikhonov stabiliser; we pick
-  :math:`\\overline P` to be the average :math:`|D_s|^2` over time samples,
-  so :math:`\\epsilon` is dimensionless.
-* The Wiener filter is then ``irfft``'ed back to the time domain, the
-  temporal penalty is applied with ``T(tau) = (tau * dt)`` in *seconds*
-  (centred around zero so positive and negative lags are equally
-  penalised), and the per-trace misfit is reduced as above.
+.. math::
 
-Both the Wiener-filter step and the temporal penalty are fully
-differentiable, so the misfit can be back-propagated through to the
-model parameters.
+    W(\\omega) = \\frac{\\overline{S(\\omega)}\\,O(\\omega)}
+                     {|S(\\omega)|^2 + \\epsilon\\,\\max_\\omega |S(\\omega)|^2},
+    \\qquad
+    J = \\frac12\\,\\frac{\\sum_\\tau \\tau^2\\, w(\\tau)^2}{\\sum_\\tau w(\\tau)^2},
+
+where :math:`S` and :math:`O` are the spectra of the synthetic and observed
+traces and :math:`w = \\mathcal F^{-1} W`.  :math:`J` is eq. 4 with
+:math:`T(\\tau) = \\tau`; the spectral division replaces eq. 3 (see below).
+
+Differences from the paper
+--------------------------
+* Filter solution.  Eq. 3 is a time-domain least-squares problem with a
+  Toeplitz matrix.  Here the filter is obtained by a spectral division on
+  traces zero-padded to ``2 * nt`` samples, which is the circular
+  (period ``2 * nt``) version of eq. 3.  The paper gives no frequency-domain
+  formula.  The filter has ``2 * nt`` coefficients, at lags
+  ``-nt, ..., nt - 1`` samples.  The two solutions are not identical.
+* Direction.  The filter maps the synthetic onto the observed trace
+  (forward AWI, eqs. 3-4).  The examples of Warner & Guasch (2016,
+  Appendix C) and the definition of Guasch et al. (2019, eqs. 2-3) use the
+  reverse filter :math:`v = (D^T D)^{-1} D^T p` (Warner & Guasch 2016,
+  eqs. 5-6), which is divided by the observed data.  The reverse form is
+  ``DeconvolutionLoss(direction="obs", normalize=True)``.
+* Stabilisation.  The paper adds a small positive number to the diagonal of
+  :math:`P^T P` (text after eq. 3); Guasch et al. (2019, eq. 2) write it as
+  :math:`\\mu I` and use 1 % of the zero-lag autocorrelation, and the examples
+  of Warner & Guasch (2016, Appendix C) use "10 % noise stabilization".
+  Here the constant added to :math:`|S|^2` is ``epsilon`` times the peak of
+  :math:`|S|^2` of each trace, with default ``epsilon = 1e-4``.  It depends on
+  the synthetic trace and is differentiated.
+* Weight.  :math:`T(\\tau) = \\tau` in seconds over all ``2 * nt`` lags.
+  There is no maximum lag and no Gaussian weight (the paper's examples use a
+  Gaussian with a standard deviation of 5 % of the maximum lag and maximise
+  the functional).
+* Eq. 4 is written for one trace.  ``reduction="mean"`` (default) averages
+  the per-trace values; ``"sum"`` adds them.
+* The denominator :math:`\\sum w^2` is clamped at ``1e-30``.
+* ``mask`` is applied as a mute to both traces before the filter is
+  computed; traces that are masked everywhere are left out.
+* Because of the stabiliser and the finite bandwidth, identical traces give
+  a small positive value, not zero.
 
 References
 ----------
-* Warner, M. & Guasch, L. (2014). *Adaptive waveform inversion: theory.*
+* Warner, M. & Guasch, L. (2016). *Adaptive waveform inversion: Theory.*
+  **Geophysics** 81 (6), R429-R445. doi:10.1190/geo2015-0387.1
+* Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform inversion:
+  Practice.* **Geophysics** 84 (3), R447-R461. doi:10.1190/geo2018-0377.1
+* Warner, M. & Guasch, L. (2014). *Adaptive waveform inversion: Theory.*
   SEG Tech. Progr. Expanded Abstracts, pp. 1089-1093.
-  doi:10.1190/segam2014-0371.1
-* Warner, M. & Guasch, L. (2016). *Adaptive waveform inversion: theory.*
-  **Geophysics** 81 (6), R429-R445.  doi:10.1190/geo2015-0387.1
-* Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform
-  inversion: practice.*  **Geophysics** 84 (3), R447-R461.
-  doi:10.1190/geo2018-0377.1
+  doi:10.1190/segam2014-0371.1  (Not in the reference library; not checked.)
 """
 
 from __future__ import annotations
@@ -65,16 +83,19 @@ from .base import BaseFWILoss
 
 
 class AWILoss(BaseFWILoss):
-    """Adaptive Waveform Inversion misfit (Warner & Guasch 2016).
+    """Forward AWI misfit (Warner & Guasch 2016, eq. 4) with a spectral-division filter.
 
     Parameters
     ----------
     dt
-        Sampling interval in seconds.  Used to convert the lag index into
-        the temporal penalty ``T(tau) = tau * dt``.
+        Sampling interval in seconds.  The lag weight is
+        ``T(tau) = tau * dt``.
     epsilon
-        Dimensionless Tikhonov regularisation for the Wiener filter,
-        relative to the trace energy.  Default 1e-4.
+        Stabiliser of the spectral division, relative to the peak of the
+        power spectrum of each synthetic trace.  Default 1e-4.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute to both
+        data sets; traces that are masked everywhere are left out.
     """
 
     def __init__(
@@ -98,16 +119,18 @@ class AWILoss(BaseFWILoss):
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
-        # Pad to 2 nt to avoid wrap-around in the Wiener-filter convolution.
+        # Spectra of the traces zero-padded to 2 nt; the division below is
+        # circular with period 2 nt.
         n_pad = 2 * nt
         S = torch.fft.rfft(s, n=n_pad)
         O = torch.fft.rfft(o, n=n_pad)
         Sa = S.abs() ** 2
-        # Tikhonov stabiliser scaled by the *peak* spectral amplitude (a la
-        # Warner-Guasch 2016): out-of-band bins get an absolute floor that
-        # prevents the 0/0 noise that would otherwise leak into the
-        # time-domain Wiener filter.
+        # Stabiliser: epsilon times the peak of |S|^2 of each trace, so that
+        # bins outside the band of the synthetic are damped.  It takes the
+        # place of the constant added to the diagonal of P^T P (text after
+        # eq. 3).
         eps_floor = self.epsilon * Sa.amax(dim=-1, keepdim=True).clamp_min(1e-30)
+        # Circular form of eq. 3, w = (P^T P)^-1 P^T d (synthetic -> observed).
         W = torch.conj(S) * O / (Sa + eps_floor)
         w = torch.fft.irfft(W, n=n_pad)          # (N, n_pad), zero-lag at index 0
 
@@ -119,7 +142,7 @@ class AWILoss(BaseFWILoss):
 
         num = ((T * w_full) ** 2).sum(dim=-1)
         den = (w_full ** 2).sum(dim=-1).clamp_min(1e-30)
-        per_trace = 0.5 * num / den              # (N,)
+        per_trace = 0.5 * num / den              # (N,)  eq. 4 with T = tau
 
         return self._reduce_traces(per_trace, _index, _ntr)
 

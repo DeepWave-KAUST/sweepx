@@ -1,35 +1,59 @@
-"""Normalised Integration Method (NIM) misfit.
+"""Normalised Integration Method (NIM) misfit of Donno, Chauris & Calandra (2013).
 
-Given a real, signed signal :math:`d(t)`, NIM (Donno, Chauris &
-Calandra 2013) first maps it to a non-negative density,
-normalises to total mass one and then compares the resulting
-**cumulative distribution functions** in L2:
+Each trace :math:`P(t)` is replaced by its normalised running energy
 
 .. math::
 
-    f(t) = \\sigma\\bigl(d(t)\\bigr), \\quad
-    F(t) = \\frac{\\int_0^t f(\\tau)\\,\\mathrm d\\tau}{\\int_0^T f(\\tau)\\,\\mathrm d\\tau},
+    Q(P)(t) = \\frac{\\int_0^t P^2(\\tau)\\,\\mathrm d\\tau}
+                   {\\int_0^T P^2(\\tau)\\,\\mathrm d\\tau},
+    \\qquad Q \\to 1 \\ \\text{as}\\ t \\to T
+    \\quad\\text{(Donno et al. 2013, eq. 1.2)},
+
+and the objective is the least-squares difference of these monotone
+functions,
 
 .. math::
 
-    \\mathcal J_{\\mathrm{NIM}}(m) = \\tfrac{1}{2}\\!\\sum_{\\text{trace}} \\int_0^T
-        \\bigl(F_{\\mathrm{syn}}(t) - F_{\\mathrm{obs}}(t)\\bigr)^2 \\,\\mathrm d t.
+    J_{\\mathrm{NIM}} = \\tfrac{1}{2}\\sum_{x} \\int_0^T
+        \\bigl(Q(P) - Q(P^{\\mathrm{obs}})\\bigr)^2\\,\\mathrm d t
+    \\quad\\text{(Donno et al. 2013, eq. 1.1)}.
 
-The positive map :math:`\\sigma(\\cdot)` is chosen by the user via the
-``positive`` argument: ``"square"`` (the default
-choice), ``"abs"``, ``"linear"`` (signal + offset c) or ``"exp"``.
+The default ``positive="square"`` is the :math:`P^2` of eq. 1.2.  The paper
+states that another positive function such as the absolute value or the
+envelope can be used instead (text after eq. 1.3); ``positive="abs"`` is
+the first of these.
 
-The integral squared difference of the CDFs is identical to the
-**1-Wasserstein** distance between the densities (Bonneel et al. 2011),
-which is why NIM is sometimes referred to as the "Wasserstein-1 / KR
-misfit on a positive-transformed trace" in modern OT literature.  Here
-we implement the time-domain CDF form directly because it is by far the
-cheapest formulation per trace.
+:math:`\\int (Q_{\\mathrm{syn}} - Q_{\\mathrm{obs}})^2\\,dt` is the squared L2
+distance between the two cumulative functions.  The 1-Wasserstein distance
+between the normalised densities is :math:`\\int |Q_{\\mathrm{syn}} -
+Q_{\\mathrm{obs}}|\\,dt`, a different quantity.
+
+Differences from the paper
+--------------------------
+* :math:`Q` is a cumulative sum that includes the current sample, so its
+  last value is 1.  The time integral of eq. 1.1 is evaluated with the
+  trapezoidal rule and multiplied by ``dt``.
+* ``dt`` defaults to 1 (integral in samples).  ``reduction="mean"``
+  (default) divides the sum over traces of eq. 1.1 by the number of traces.
+* The normalising sum of eq. 1.2 has a floor of ``1e-12``.  A trace whose
+  summed positive signal is below it gives :math:`Q(T) < 1`.
+* ``positive="linear"`` (:math:`P + c`) and ``positive="exp"``
+  (:math:`e^P`) are not in the paper.  The envelope, which the paper
+  mentions, is not implemented.  For ``"linear"`` without ``c``, the offset
+  is the largest absolute value of the synthetic and observed traces of the
+  call plus ``1e-6``; it depends on the synthetic data and is
+  differentiated.
+* The gradient is obtained by automatic differentiation of eq. 1.1; the
+  adjoint source of eq. 1.3 is not coded separately.
+* The mask is applied as a mute to both data sets before :math:`Q` is
+  formed; traces that are masked everywhere are left out.
+* The paper refers to Liu et al. (2011) and Chauris et al. (2012) for the
+  method.  Not checked against these original papers.
 
 References
 ----------
 * Donno, D., Chauris, H. & Calandra, H. (2013). *Estimating the
-  background velocity model with the normalised integration method.*
+  background velocity model with the normalized integration method.*
   75th EAGE Conference & Exhibition.  doi:10.3997/2214-4609.20130411
 """
 
@@ -42,7 +66,24 @@ from .base import BaseFWILoss
 
 
 class NIMLoss(BaseFWILoss):
-    """Normalised Integration Method FWI misfit (Donno, Chauris & Calandra 2013)."""
+    """Normalised Integration Method misfit (Donno et al. 2013, eqs. 1.1-1.2).
+
+    Parameters
+    ----------
+    positive : {"square", "abs", "linear", "exp"}
+        Positive function applied before the integration.  ``"square"``
+        (default) is eq. 1.2; ``"abs"`` is mentioned in the paper;
+        ``"linear"`` and ``"exp"`` are not from the paper.
+    c
+        Offset for ``positive="linear"``.  When ``None`` it is taken from
+        the data of the call and stays in the graph.
+    dt
+        Sampling interval of the time integral of eq. 1.1.  Default 1.
+    reduction, mask
+        See :class:`BaseFWILoss`.  ``"mean"`` averages over traces.  The
+        mask is applied as a mute to both data sets; traces that are masked
+        everywhere are left out.
+    """
 
     def __init__(
         self,
@@ -78,9 +119,11 @@ class NIMLoss(BaseFWILoss):
         ps = normalize_density(fs, dim=-1)
         po = normalize_density(fo, dim=-1)
 
+        # Q(P) of Donno 2013, eq. 1.2 (cumulative sum of the normalised signal)
         Fs = torch.cumsum(ps, dim=-1)
         Fo = torch.cumsum(po, dim=-1)
-        # Trapezoidal numerical integration of (Fs - Fo)^2 over time.
+        # Donno 2013, eq. 1.1 per trace:
+        # trapezoidal numerical integration of (Fs - Fo)^2 over time.
         diff2 = (Fs - Fo) ** 2
         per_trace = 0.5 * self.dt * (
             diff2.sum(dim=-1) - 0.5 * (diff2[..., 0] + diff2[..., -1])
