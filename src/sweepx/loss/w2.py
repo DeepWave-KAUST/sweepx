@@ -45,8 +45,9 @@ Differences from the paper
 * :math:`F` is the cumulative sum of the normalised trace, so
   :math:`F(t_0) = p_0`.  The quantile function is found by a sorted search
   and linear interpolation between neighbouring samples, as described in
-  Yang et al. (2018), section 3.2.1.  For :math:`z < F(t_0)` the first
-  interval is extrapolated, which gives times before :math:`t_0`.
+  Yang et al. (2018), section 3.2.1.  The CDF is zero at
+  :math:`t_0 - dt`, so :math:`z < F(t_0)` gives times between
+  :math:`t_0 - dt` and :math:`t_0`.
 * Yang et al. (2018) choose :math:`c \\approx 1.1\\,|g_{\\min}|` and keep it
   fixed during the inversion.  With ``c=None`` the constant is
   :math:`\\max(|d_\\mathrm{syn}|, |d_\\mathrm{obs}|) + 10^{-6}` over all live
@@ -100,27 +101,22 @@ def _inverse_cdf(F: torch.Tensor, dt: float, z: torch.Tensor) -> torch.Tensor:
     """
     N, nt = F.shape
     M = z.shape[0]
-    # times associated with each F-sample
-    t = torch.arange(nt, device=F.device, dtype=F.dtype) * dt  # (nt,)
+    # The mass of sample k is spread over (t_{k-1}, t_k], so the CDF is zero
+    # at t_0 - dt.  With this node every z in (0, 1) lies inside an interval
+    # and nothing is extrapolated.
+    F = torch.cat([F.new_zeros(N, 1), F], dim=1)                       # (N, nt + 1)
+    t = (torch.arange(nt + 1, device=F.device, dtype=F.dtype) - 1) * dt
 
-    # For each (n, m), find the index k such that F[n, k] <= z[m] < F[n, k+1]
-    # then linearly interpolate t between t[k] and t[k+1].
-    # We use torch.searchsorted on each row.  searchsorted returns the
-    # first index where z could be inserted while keeping F sorted, which
-    # is what we want (right-most index k+1 such that F[k] <= z).
+    # First index k with F[n, k] > z[m]; interpolate t between k-1 and k.
     idx = torch.searchsorted(F.contiguous(), z.expand(N, M).contiguous(), right=True)
-    idx = idx.clamp(min=1, max=nt - 1)
-    idx_low = idx - 1
-    idx_high = idx
-
-    # Gather F and t along the time axis.
-    F_low = torch.gather(F, 1, idx_low)
-    F_high = torch.gather(F, 1, idx_high)
-    t_low = t[idx_low]
-    t_high = t[idx_high]
-    # Avoid divide-by-zero where the CDF is flat.
+    idx = idx.clamp(min=1, max=nt)
+    F_low = torch.gather(F, 1, idx - 1)
+    F_high = torch.gather(F, 1, idx)
+    t_low = t[idx - 1]
+    t_high = t[idx]
+    # F_high > F_low by the search, except for z above F[:, -1] (rounding).
     denom = (F_high - F_low).clamp_min(1e-30)
-    frac = (z.expand(N, M) - F_low) / denom
+    frac = ((z.expand(N, M) - F_low) / denom).clamp(0.0, 1.0)
     return t_low + frac * (t_high - t_low)
 
 

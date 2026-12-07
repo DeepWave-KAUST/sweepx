@@ -113,11 +113,11 @@ def test_w1_plus_end_correction_is_metivier2016_eq5_dual_in_1d():
 # --------------------------------------------------------------------------
 
 def _quantile(F, dt, z):
-    """F^{-1}(z) for F given at t_k = k dt, linear between samples, the first
-    interval extended below F_0 (docstring of the loss; Yang et al. 2018,
-    section 3.2.1)."""
+    """F^{-1}(z) for F given at t_k = k dt and zero at t_0 - dt, linear
+    between samples (docstring of the loss; Yang et al. 2018, section 3.2.1)."""
+    F = np.concatenate([[0.0], F])
     k = np.clip(np.searchsorted(F, z, side="right"), 1, len(F) - 1)
-    return (k - 1) * dt + (z - F[k - 1]) / (F[k] - F[k - 1]) * dt
+    return (k - 2) * dt + (z - F[k - 1]) / (F[k] - F[k - 1]) * dt
 
 
 def test_w2_is_half_engquist2016_eq13_by_midpoint_rule():
@@ -154,6 +154,17 @@ def test_w2_of_shifted_density_is_half_shift_squared():
     # so the interpolated quantile functions differ by the shift except in
     # the far tails, where the density is below 1e-9 of its peak.
     assert float(got) == pytest.approx(0.5 * shift ** 2, rel=1e-6)
+
+
+def test_w2_is_finite_and_exact_when_samples_next_to_the_first_are_zero():
+    """A trace whose first sample has mass and whose second is zero: every
+    quantile stays inside the record.  Two unit boxes four samples apart on
+    non-negative traces give 1/2 * 4^2."""
+    syn = np.array([1.0, 0, 0, 0, 0, 0, 0, 0])[:, None]
+    obs = np.array([0, 0, 0, 0, 1.0, 0, 0, 0])[:, None]
+    got = Wasserstein2Loss(positive="abs", dt=1.0, n_quantiles=64,
+                           reduction="sum")(_t(syn), _t(obs))
+    assert float(got) == pytest.approx(8.0, rel=1e-12)
 
 
 # --------------------------------------------------------------------------
