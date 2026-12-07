@@ -65,6 +65,8 @@ author.
   doi:[10.1111/j.1365-2478.2012.01079.x](https://doi.org/10.1111/j.1365-2478.2012.01079.x)
 * Fomel, S. (2007). *Local seismic attributes.*  **Geophysics** 72 (3),
   A29-A33.  doi:[10.1190/1.2437573](https://doi.org/10.1190/1.2437573)
+  (related work for `LocalSimilarityLoss`, which is a local normalised
+  cross-correlation and does not solve eqs. 12-13 of the paper)
 * Routh, P., Krebs, J., Lazaratos, S., et al. (2011). *Encoded simultaneous
   source full-wavefield inversion for spectrally-shaped marine streamer
   data.*  SEG Technical Program Expanded Abstracts, pp. 2433-2438.
@@ -165,6 +167,8 @@ author.
   *Measuring the misfit between seismograms using an optimal transport
   distance: application to full waveform inversion.*  Geophys. J. Int.
   205 (1), 345-377.  doi:[10.1093/gji/ggw014](https://doi.org/10.1093/gji/ggw014)
+  (related work for `Wasserstein1Loss`, which is the trace-by-trace 1-D
+  closed form and not the gather-wide misfit of eq. 13)
 * Métivier, L., Allain, A., Brossier, R., Mérigot, Q., Oudet, E. & Virieux,
   J. (2018). *Optimal transport for mitigating cycle skipping in FWI:
   a graph-space transform approach.*  **Geophysics** 83 (5), R515-R540.

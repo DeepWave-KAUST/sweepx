@@ -317,6 +317,9 @@ class FrequencyAmplitudeLoss(BaseFWILoss):
     :math:`\\tfrac12\\sum_{\\omega\\in\\Omega}(|D_s(\\omega)|-|D_o(\\omega)|)^2`
     with :math:`|D|=\\sqrt{\\mathrm{Re}^2+\\mathrm{Im}^2+\\mathrm{eps}}`.
 
+    The logarithmic amplitude misfit of Shin & Min (2006) is
+    ``LogarithmicShinMinLoss(terms="amplitude")``.
+
     Not checked against the original paper.  A conventional amplitude
     objective is the subject of Pyun, Shin & Bednar (2007, *Comparison of
     waveform inversion, part 3: amplitude approach*, Geophys. Prospect. 55),
@@ -375,6 +378,11 @@ class LogarithmicShinMinLoss(BaseFWILoss):
     + [\\delta\\theta]^2\\}` (eq. 10), the squared modulus of the logarithmic
     residual :math:`\\ln(D_s/D_o)` (eq. 9) with the :math:`2\\pi` terms dropped.
 
+    ``terms="amplitude"`` keeps the first term of eq. 10 only,
+    :math:`\\tfrac12[\\ln(|D_s|/|D_o|)]^2`, whose residual is the amplitude-only
+    residual of the paper (eq. 23); ``terms="phase"`` keeps the second term
+    only (residual of eq. 24).
+
     Differences from the paper:
 
     * The phase difference :math:`\\delta\\theta` is wrapped to
@@ -403,6 +411,10 @@ class LogarithmicShinMinLoss(BaseFWILoss):
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute before the
         FFT; traces that are masked everywhere are left out of the mean.
+    terms : {"both", "amplitude", "phase"}
+        ``"both"`` (default): eq. 10.  ``"amplitude"``: the logarithmic
+        amplitude term only (Shin & Min 2006, eq. 23).  ``"phase"``: the
+        phase term only (eq. 24).
     """
 
     def __init__(
@@ -411,10 +423,16 @@ class LogarithmicShinMinLoss(BaseFWILoss):
         eps: float = 1e-8,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
+        terms: str = "both",
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
+        if terms not in ("both", "amplitude", "phase"):
+            raise ValueError(
+                f"terms must be 'both', 'amplitude' or 'phase', got {terms!r}"
+            )
         self.freq_band = tuple(freq_band) if freq_band is not None else None
         self.eps = float(eps)
+        self.terms = terms
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         syn_c, obs_c, keep = self._mute(syn, obs)
@@ -427,14 +445,20 @@ class LogarithmicShinMinLoss(BaseFWILoss):
         Ds_b = Ds.index_select(-3, idx)
         Do_b = Do.index_select(-3, idx)
 
-        As = torch.sqrt(Ds_b.real ** 2 + Ds_b.imag ** 2 + self.eps)
-        Ao = torch.sqrt(Do_b.real ** 2 + Do_b.imag ** 2 + self.eps)
-        log_amp = torch.log(As) - torch.log(Ao)
-        Phi_s = safe_angle(Ds_b.imag, Ds_b.real)
-        Phi_o = safe_angle(Do_b.imag, Do_b.real)
-        dphi = torch.atan2(torch.sin(Phi_s - Phi_o), torch.cos(Phi_s - Phi_o))
+        pw_b = 0.0
+        if self.terms != "phase":
+            As = torch.sqrt(Ds_b.real ** 2 + Ds_b.imag ** 2 + self.eps)
+            Ao = torch.sqrt(Do_b.real ** 2 + Do_b.imag ** 2 + self.eps)
+            log_amp = torch.log(As) - torch.log(Ao)
+            # first term of Shin & Min 2006, eq. 10 (residual: eq. 23)
+            pw_b = pw_b + 0.5 * log_amp * log_amp
+        if self.terms != "amplitude":
+            Phi_s = safe_angle(Ds_b.imag, Ds_b.real)
+            Phi_o = safe_angle(Do_b.imag, Do_b.real)
+            dphi = torch.atan2(torch.sin(Phi_s - Phi_o), torch.cos(Phi_s - Phi_o))
+            # second term of eq. 10 (residual: eq. 24)
+            pw_b = pw_b + 0.5 * dphi * dphi
         # Shin & Min 2006, eq. 10: |ln(Ds/Do)|^2 = log_amp^2 + dphi^2
-        pw_b = 0.5 * (log_amp * log_amp + dphi * dphi)
         # Frequencies outside the band contribute zero; the shape stays
         # (ns, nf, nr, nc) so that reduction="mean" still divides by nf.
         pw = pw_b.new_zeros(Ds.shape).index_copy(-3, idx, pw_b)

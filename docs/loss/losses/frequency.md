@@ -22,6 +22,8 @@ and $\delta\theta = \arg D_\mathrm{s} - \arg D_\mathrm{o}$.
 | `FrequencyAmplitudeLoss` | Amplitude difference | $\tfrac12\sum_{\omega\in\Omega}(\lvert D_\mathrm{s}\rvert-\lvert D_\mathrm{o}\rvert)^2$ | Not checked against the original paper |
 | `LogarithmicShinMinLoss` | Logarithmic residual | $\ln(\tilde u/\tilde d) = \ln(g_sA^m/A^f) + i[\theta^m+\theta_s-\theta^f+2\pi(n_m+n_s-n_f)]$ | Shin & Min 2006, eq. 9 |
 | | Objective, one frequency | $E = \tfrac12\{[\ln(g_sA^m/A^f)]^2 + [\theta^m+\theta_s-\theta^f]^2\}$ | Shin & Min 2006, eq. 10 |
+| | `terms="amplitude"` | $\tfrac12[\ln(g_sA^m/A^f)]^2$ | first term of eq. 10; residual of Shin & Min 2006, eq. 23 |
+| | `terms="phase"` | $\tfrac12[\theta^m+\theta_s-\theta^f]^2$ | second term of eq. 10; residual of Shin & Min 2006, eq. 24 |
 | `LaplaceLogLoss` | Laplace-domain wavefield | $\tilde u(s)=\int_0^\infty u(t)\,e^{-st}\,dt$ | Shin & Cha 2008, eq. 1 |
 | | Residual | $\delta r_{ij} = \ln\tilde u_{ij}-\ln\tilde d_{ij} = \ln(\tilde u_{ij}/\tilde d_{ij})$ | Shin & Cha 2008, eq. 8 |
 | | Objective, one damping constant | $E=\sum_i\sum_j\delta r_{ij}^2$ | Shin & Cha 2008, eq. 9 |
@@ -33,9 +35,7 @@ and $\delta\theta = \arg D_\mathrm{s} - \arg D_\mathrm{o}$.
 `LaplaceL2Loss` is a deprecated alias of `DampedL2Loss`; creating it emits
 a `DeprecationWarning`.
 
-Related equations: the amplitude-only and phase-only residuals of the
-logarithmic objective are Shin & Min (2006), eqs. 23 and 24.  The
-conventional phase objective of Bednar et al. (2007) is
+The conventional phase objective of Bednar et al. (2007) is
 $E=\tfrac12\sum_j\{2A_j^2-2A_j^2\cos\delta\theta_j\}$ (eq. 6).
 
 ## Differences from the paper
@@ -77,7 +77,8 @@ Common to the four spectral classes:
 
 `FrequencyAmplitudeLoss`
 
-* The formula is not the amplitude-only objective of Shin & Min (2006).
+* The formula is not the amplitude-only objective of Shin & Min (2006);
+  that one is `LogarithmicShinMinLoss(terms="amplitude")`.
   Theirs is the logarithmic amplitude ratio $\tfrac12[\ln(g_sA^m/A^f)]^2$
   (first term of eq. 10, residual eq. 23), which does not change when both
   data sets are scaled.  The amplitude difference weights each trace by its
@@ -185,6 +186,7 @@ FrequencyPhaseLoss()(syn, obs)                        # Bednar et al. 2007, eq. 
 FrequencyPhaseLoss(amplitude_weight=True)(syn, obs)   # weighted by |D_o| / max|D_o|
 FrequencyAmplitudeLoss()(syn, obs)
 LogarithmicShinMinLoss()(syn, obs)
+LogarithmicShinMinLoss(terms="amplitude")(syn, obs)   # Shin & Min 2006, amplitude only
 LaplaceLogLoss(dt=1e-3)(syn, obs)                     # Shin & Cha 2008, s = 2..20
 LaplaceLogLoss([4.0, 8.0, 16.0], dt=1e-3)(syn, obs)
 LaplaceLogLoss([3 + 12.6j], dt=1e-3)(syn, obs)        # Shin & Cha 2009, sigma + i omega

@@ -359,12 +359,12 @@ nav:
         - Adaptive Waveform Inversion (AWI): loss/losses/awi.md
         - OT of Matching Filter (Sun-Alkhalifah 2019): loss/losses/otmf.md
         - Deconvolution (Luo–Sava): loss/losses/deconvolution.md
-        - 1-Wasserstein (Métivier 2016): loss/losses/w1.md
+        - 1-Wasserstein, trace by trace: loss/losses/w1.md
         - 2-Wasserstein (Engquist–Froese / Yang): loss/losses/w2.md
         - Sinkhorn / entropic OT: loss/losses/sinkhorn.md
         - Graph-space OT (Métivier 2018): loss/losses/gsot.md
         - Soft-DTW (Cuturi-Blondel 2017): loss/losses/soft_dtw.md
-        - Local similarity (Fomel 2007): loss/losses/local_similarity.md
+        - Local normalised cross-correlation: loss/losses/local_similarity.md
         - Multiscale SSIM (He 2026): loss/losses/ssim.md
       - Report (formulas + bibliography): loss/report.md
       - References: loss/references.md

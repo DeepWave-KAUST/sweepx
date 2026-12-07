@@ -1,4 +1,4 @@
-"""Windowed-correlation misfit related to the local similarity of Fomel (2007).
+"""Local normalised cross-correlation misfit (Gaussian sliding window).
 
 For a synthetic trace :math:`s(t)` and an observed trace :math:`o(t)` the
 loss evaluates the correlation coefficient
@@ -101,7 +101,7 @@ def _smooth(x: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
 
 
 class LocalSimilarityLoss(BaseFWILoss):
-    """Energy-weighted misfit of the Gaussian-window correlation coefficient.
+    """Local normalised cross-correlation misfit, energy weighted.
 
     The correlation coefficient of Fomel (2007, eq. 8) is evaluated in a
     sliding Gaussian window; this is not the local similarity of Fomel

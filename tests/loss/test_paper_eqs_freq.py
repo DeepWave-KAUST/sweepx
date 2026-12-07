@@ -163,6 +163,31 @@ def test_shin_min_amplitude_term_of_eq10_ignores_common_scaling():
         assert float(got) == pytest.approx(0.5 * n * math.log(c) ** 2, rel=1e-10)
 
 
+def test_shin_min_terms_are_the_two_terms_of_eq10():
+    """Shin & Min (2006), eq. 10: amplitude term (residual eq. 23) and phase
+    term (residual eq. 24) separately; they add up to the full objective."""
+    syn, obs = _pair()
+    S = np.fft.rfft(syn, axis=0)[BAND[0]:BAND[1] + 1]
+    O = np.fft.rfft(obs, axis=0)[BAND[0]:BAND[1] + 1]
+    amp = 0.5 * np.sum(np.log(np.abs(S) / np.abs(O)) ** 2)
+    pha = 0.5 * np.sum(np.angle(S / O) ** 2)
+    kw = dict(freq_band=BAND, eps=EPS0, reduction="sum")
+    got_a = float(LogarithmicShinMinLoss(terms="amplitude", **kw)(_t(syn), _t(obs)))
+    got_p = float(LogarithmicShinMinLoss(terms="phase", **kw)(_t(syn), _t(obs)))
+    got = float(LogarithmicShinMinLoss(**kw)(_t(syn), _t(obs)))
+    assert amp > 0 and pha > 0
+    assert got_a == pytest.approx(amp, rel=1e-10)
+    assert got_p == pytest.approx(pha, rel=1e-10)
+    assert got == pytest.approx(amp + pha, rel=1e-10)
+    # amplitude term: unchanged by a common scaling and by a time shift of
+    # whole samples (a pure phase change)
+    s2 = np.roll(syn, 3, axis=0)
+    assert float(LogarithmicShinMinLoss(terms="amplitude", **kw)(_t(1e3 * s2), _t(1e3 * obs))) \
+        == pytest.approx(amp, rel=1e-8)
+    with pytest.raises(ValueError):
+        LogarithmicShinMinLoss(terms="log")
+
+
 def test_shin_min_zero_outside_band_does_not_reach_the_value():
     """With eps = 0, a zero power outside freq_band does not enter eq. 10."""
     syn, obs = _pair()

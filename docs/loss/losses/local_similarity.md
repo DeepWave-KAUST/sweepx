@@ -1,9 +1,10 @@
-# Local-similarity (windowed-correlation) misfit
+# Local normalised cross-correlation misfit
 
 `LocalSimilarityLoss` evaluates the correlation coefficient of the synthetic
 and the observed trace in a sliding Gaussian window and penalises its
-departure from one.  It is related to, but not the same as, the local
-similarity attribute of Fomel (2007).
+departure from one.  It is a local normalised cross-correlation and not the
+local similarity attribute of Fomel (2007), which is listed as related work
+below.
 
 ## Definition
 
@@ -81,7 +82,7 @@ local_similarity_loss(syn, obs, sigma_samples=8.0)
 * gradients flow,
 * parameter validation.
 
-## References
+## Related work and references
 
 * Fomel, S. (2007). *Local seismic attributes.* **Geophysics** 72 (3),
   A29-A33.
