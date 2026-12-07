@@ -367,6 +367,10 @@ nav:
         - Local normalised cross-correlation: loss/losses/local_similarity.md
         - Multiscale SSIM (He 2026): loss/losses/ssim.md
       - Report (formulas + bibliography): loss/report.md
+      - Paper figures:
+        - loss/examples/index.md
+        - Local traveltime, Hu et al. 2020: loss/examples/local_traveltime_hu2020.ipynb
+        - 2-Wasserstein, Engquist & Froese 2014, Yang et al. 2018: loss/examples/w2_engquist2014_yang2018.ipynb
       - References: loss/references.md
     - NN:
       - nn/index.md

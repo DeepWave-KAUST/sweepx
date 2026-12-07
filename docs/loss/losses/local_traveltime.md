@@ -74,6 +74,14 @@ $W(k)$ for quality control.
 * `mask` is applied as a mute to both traces before windowing; traces that
   are masked everywhere are left out of the reduction.
 
+## Figures of the paper
+
+[Local traveltime differences](../examples/local_traveltime_hu2020.ipynb) reproduces
+Figures 1 to 6 of the paper.  Five events, each with its own delay, and four window
+lengths (Figure 6):
+
+![Local delay of five events for four window lengths](../examples/figures/local_traveltime_hu2020_events.png)
+
 ## Tests
 
 `tests/loss/test_paper_eqs_corr.py` evaluates eqs 1, 3, 4, 5, the weight and
