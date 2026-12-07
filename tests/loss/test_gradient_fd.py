@@ -41,6 +41,12 @@ def _make(name: str):
         kw["dt"] = DT
     if "n_fft" in sig:
         kw["n_fft"] = 32
+    if name == "DampedL2Loss":
+        kw["s"] = 5.0                # no default damping rate
+    if name == "LaplaceLogLoss":
+        # The record is short and cuts the wavelets, which flips the sign of
+        # some Laplace transforms; the default raises for such pairs.
+        kw["opposite_sign"] = "exclude"
     if "tol" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000

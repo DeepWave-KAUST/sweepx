@@ -103,7 +103,7 @@ def loss_factories(dt):
         "NCC":      (sl.GlobalCorrelationLoss(reduction="sum"),                        2.0),
         "Envelope": (sl.EnvelopeLoss(p=2, reduction="sum"),                            2.0),
         "FreqL2":   (sl.FrequencyDomainL2Loss(reduction="sum"),                        2.0),
-        "AWI":      (sl.AWILoss(dt=dt, epsilon=1e-4, reduction="sum"),                 0.5),
+        "AWI":      (sl.AWILoss(direction="syn", solver="spectral", dt=dt, epsilon=1e-4, reduction="sum"),                 0.5),
         "W1":       (sl.Wasserstein1Loss(positive="abs", dt=dt, reduction="sum"),      0.3),
         "NIM":      (sl.NIMLoss(positive="square", dt=dt, reduction="sum"),           50.0),
         "ExpPhase": (sl.ExponentiatedPhaseLoss(reduction="sum"),                       0.02),

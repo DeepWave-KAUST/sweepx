@@ -14,9 +14,10 @@ import pytest
 import torch
 
 from sweepx.loss import (
+    DampedL2Loss,
     FrequencyAmplitudeLoss,
     FrequencyDomainL2Loss,
-    LaplaceL2Loss,
+    LaplaceLogLoss,
     LogarithmicShinMinLoss,
 )
 
@@ -186,34 +187,103 @@ def test_shin_min_zero_outside_band_does_not_reach_the_value():
 
 
 # --------------------------------------------------------------------------
-# LaplaceL2Loss: not Shin & Cha (2008); docstring formula only
+# LaplaceLogLoss: Shin & Cha (2008), eqs. 1, 8, 9; Shin & Cha (2009), eqs. 1, 9, 10
+# --------------------------------------------------------------------------
+
+def _laplace(x, s, dt, rule):
+    """eq. 1: u~(s) = int u(t) exp(-s t) dt over the record, per trace."""
+    t = np.arange(x.shape[0]) * dt
+    w = np.full(x.shape[0], dt)
+    if rule == "trapezoid":
+        w[0] = w[-1] = 0.5 * dt
+    return np.array([np.sum(x[:, j] * np.exp(-s * t) * w) for j in range(x.shape[1])])
+
+
+@pytest.mark.parametrize("rule", ["trapezoid", "rectangle"])
+def test_laplace_log_is_shin_cha_2008_eqs_1_8_9(rule):
+    """E = sum_ij [ln(u~_ij / d~_ij)]^2, summed over the damping constants."""
+    syn, obs = _pair()
+    damping = (2.0, 4.0, 9.0, 20.0)
+    expected, per = 0.0, []
+    for s in damping:
+        u = _laplace(syn, s, DT, rule)                       # eq. 1
+        d = _laplace(obs, s, DT, rule)
+        assert np.all(u / d > 0)
+        r = np.log(u / d)                                    # eq. 8
+        per.append(r ** 2)
+        expected += np.sum(r ** 2)                           # eq. 9
+    syn_t = _t(syn).requires_grad_(True)
+    got = LaplaceLogLoss(damping, dt=DT, quadrature=rule, reduction="sum")(syn_t, _t(obs))
+    assert float(got) == pytest.approx(expected, rel=1e-10)
+    none = LaplaceLogLoss(damping, dt=DT, quadrature=rule, reduction="none")(_t(syn), _t(obs))
+    assert none.shape == (1, len(damping), obs.shape[1], 1)
+    assert np.allclose(none[0, :, :, 0].numpy(), np.array(per), rtol=1e-10)
+    mean = LaplaceLogLoss(damping, dt=DT, quadrature=rule)(_t(syn), _t(obs))
+    assert float(mean) == pytest.approx(expected / (len(damping) * obs.shape[1]), rel=1e-10)
+    # Gradient: dE/du(t) = 2 ln(u~/d~) / u~ * exp(-s t) w_t (the residual of
+    # Shin & Cha 2008, eq. 12, is ln(u~/d~)/u~).
+    got.backward()
+    t = np.arange(NT) * DT
+    w = np.full(NT, DT)
+    if rule == "trapezoid":
+        w[0] = w[-1] = 0.5 * DT
+    g = np.zeros_like(syn)
+    for s in damping:
+        u = _laplace(syn, s, DT, rule)
+        d = _laplace(obs, s, DT, rule)
+        g += 2 * (np.log(u / d) / u)[None, :] * (np.exp(-s * t) * w)[:, None]
+    assert np.allclose(syn_t.grad[0, :, :, 0].numpy(), g, rtol=1e-9, atol=0)
+
+
+def test_laplace_log_default_damping_is_shin_cha_2008_salt_example():
+    """19 constants from 2 to 20 at an interval of 1 (Shin & Cha 2008, p. 927)."""
+    loss = LaplaceLogLoss(dt=DT)
+    assert loss.s == tuple(float(k) for k in range(2, 21))
+    assert loss.quadrature == "trapezoid" and loss.opposite_sign == "raise"
+    assert loss._tolerance(torch.float32) == 1e-35
+    assert loss._tolerance(torch.float64) == 1e-70
+
+
+def test_laplace_log_complex_s_is_shin_cha_2009_eqs_1_9_10():
+    """E = sum dr dr*, dr = ln(u~/d~), u~ = int u exp(-i w t) exp(-sigma t) dt."""
+    syn, obs = _pair()
+    damping = (3.0 + 2j * math.pi * 2.0, 6.0 + 2j * math.pi * 4.0, 5.0)
+    expected = 0.0
+    for s in damping:
+        u = _laplace(syn.astype(complex), s, DT, "trapezoid")   # eq. 1 (2009)
+        d = _laplace(obs.astype(complex), s, DT, "trapezoid")
+        r = np.log(u / d)                                       # eq. 9, principal value
+        expected += np.sum((r * np.conj(r)).real)               # eq. 10
+    syn_t = _t(syn).requires_grad_(True)
+    got = LaplaceLogLoss(damping, dt=DT, reduction="sum")(syn_t, _t(obs))
+    assert float(got) == pytest.approx(expected, rel=1e-10)
+    got.backward()
+    assert bool(torch.isfinite(syn_t.grad).all())
+
+
+def test_laplace_log_differs_from_damped_l2():
+    """The damped L2 misfit scales with the squared amplitude; eq. 9 does not."""
+    syn, obs = _pair()
+    log = LaplaceLogLoss((4.0,), dt=DT, reduction="sum")
+    l2 = DampedL2Loss(s=4.0, dt=DT, reduction="sum")
+    a = float(log(_t(syn), _t(obs)))
+    assert float(log(_t(2 * syn), _t(2 * obs))) == pytest.approx(a, rel=1e-12)
+    b = float(l2(_t(syn), _t(obs)))
+    assert float(l2(_t(2 * syn), _t(2 * obs))) == pytest.approx(4 * b, rel=1e-10)
+    assert abs(a - b) > 0.1 * a
+
+
+# --------------------------------------------------------------------------
+# DampedL2Loss: not a paper formula; docstring formula only
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("s, dt", [(1.0, 1.0), (4.0, DT), (12.0, DT)])
-def test_laplace_l2_matches_docstring_formula(s, dt):
+def test_damped_l2_matches_docstring_formula(s, dt):
     """1/2 sum_t (exp(-s t) (d_s - d_o))^2 with t = n dt."""
     syn, obs = _pair()
     t = np.arange(NT)[:, None] * dt
     expected = 0.5 * np.sum(np.exp(-2.0 * s * t) * (syn - obs) ** 2)
-    got = LaplaceL2Loss(s=s, dt=dt, reduction="sum")(_t(syn), _t(obs))
+    got = DampedL2Loss(s=s, dt=dt, reduction="sum")(_t(syn), _t(obs))
     assert float(got) == pytest.approx(expected, rel=1e-10)
-    got = LaplaceL2Loss(s=s, dt=dt)(_t(syn), _t(obs))
+    got = DampedL2Loss(s=s, dt=dt)(_t(syn), _t(obs))
     assert float(got) == pytest.approx(expected / syn.size, rel=1e-10)
-
-
-def test_laplace_l2_is_not_shin_cha_eq9():
-    """The value is not E = sum [ln(u~/d~)]^2 of Shin & Cha (2008), eqs. 1, 8, 9."""
-    syn, obs = _pair()
-    s = 4.0
-    t = np.arange(NT)[:, None] * DT
-    u = np.sum(syn * np.exp(-s * t), axis=0) * DT            # eq. 1, per trace
-    d = np.sum(obs * np.exp(-s * t), axis=0) * DT
-    assert np.all(u * d > 0)
-    paper = np.sum(np.log(u / d) ** 2)                       # eqs. 8-9
-    got = float(LaplaceL2Loss(s=s, dt=DT, reduction="sum")(_t(syn), _t(obs)))
-    # The paper's objective does not change when both data sets are scaled;
-    # the damped L2 misfit scales with the square of the amplitude.
-    got4 = float(LaplaceL2Loss(s=s, dt=DT, reduction="sum")(
-        _t(2 * syn), _t(2 * obs)))
-    assert got4 == pytest.approx(4 * got, rel=1e-10)
-    assert abs(got - paper) > 0.1 * paper

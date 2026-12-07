@@ -296,9 +296,21 @@ def _tf(syn, obs):
     return Gs, Go
 
 
-def _tf_loss(alpha, reduction="sum"):
+def _tf_loss(alpha, reduction="sum", **kw):
     return TimeFrequencyPhaseLoss(alpha=alpha, n_fft=N_FFT, hop_length=HOP,
-                                  eps=0.0, reduction=reduction)
+                                  eps=0.0, reduction=reduction, **kw)
+
+
+def _w_log(Go):
+    # W_p = log(1 + |u~0|) / max_{w,t} log(1 + |u~0|)  (Fichtner 2008, eq. 12)
+    lw = np.log1p(np.abs(Go))
+    return lw / lw.max(axis=(1, 2), keepdims=True)
+
+
+def _w_amp(Go):
+    # |u~0| / max |u~0|: W_p = |u~| of Fichtner 2008, Section 2.2.2, over its
+    # maximum; A_r / max A_r of Kristekova et al. (2009), eq. 14
+    return np.abs(Go) / np.abs(Go).max(axis=(1, 2), keepdims=True)
 
 
 def test_tf_envelope_term_is_fichtner_eq3a_n2():
@@ -307,31 +319,91 @@ def test_tf_envelope_term_is_fichtner_eq3a_n2():
     Gs, Go = _tf(syn, obs)
     # E_e^2 = int int (|u~| - |u~0|)^2 dt dw over the non-negative frequencies
     Ee2 = np.sum((np.abs(Gs) - np.abs(Go)) ** 2) * _DTDW
-    got = _tf_loss(alpha=0.0)(_t(syn), _t(obs))
-    # the loss is 1/2 sum over frames and frequencies of the un-normalised
-    # transform: no dt dw, no (pi sigma^2)^(-1/4), no 1/sqrt(2 pi)
-    assert float(got) * 2 * _C ** 2 * _DTDW == pytest.approx(Ee2, rel=RTOL)
-    mean = _tf_loss(alpha=0.0, reduction="mean")(_t(syn), _t(obs))
+    got = _tf_loss(alpha=0.0, dt=DT)(_t(syn), _t(obs))
+    # the loss is 1/2 sum over frames and frequencies, without dt dw
+    assert float(got) * 2 * _DTDW == pytest.approx(Ee2, rel=RTOL)
+    mean = _tf_loss(alpha=0.0, dt=DT, reduction="mean")(_t(syn), _t(obs))
     assert float(mean) * Gs.size == pytest.approx(float(got), rel=RTOL)
+    # transform_scale="none" leaves out the constants of eq. 1
+    plain = _tf_loss(alpha=0.0, transform_scale="none")(_t(syn), _t(obs))
+    assert float(plain) * 2 * _C ** 2 * _DTDW == pytest.approx(Ee2, rel=RTOL)
 
 
-def test_tf_phase_term_is_weighted_one_minus_cos_of_fichtner_eq6_phase():
-    """sum w^2 (1 - cos dphi), dphi from Fichtner et al. (2008), eqs. 5-6."""
+def test_tf_phase_default_is_fichtner_eq3b_n2_with_eq12_weight():
+    """Fichtner et al. (2008), eq. 3b with n = 2, dphi of eqs. 5-6, W_p of eq. 12."""
+    syn, obs = _pair()
+    Gs, Go = _tf(syn, obs)                                 # eq. 1
+    dphi = np.angle(Gs * np.conj(Go))                      # eqs. 5-6
+    Ep2 = np.sum(_w_log(Go) ** 2 * dphi ** 2) * _DTDW      # eq. 3b, n = 2
+    got = _tf_loss(alpha=1.0, dt=DT)(_t(syn), _t(obs))
+    # the loss is 1/2 sum over frames and frequencies, without dt dw
+    assert float(got) * 2 * _DTDW == pytest.approx(Ep2, rel=RTOL)
+    # dphi is the directly subtracted phase, wrapped to (-pi, pi]  (eq. 3b)
+    direct = _wrap(np.angle(Gs) - np.angle(Go))
+    assert np.sum(_w_log(Go) ** 2 * direct ** 2) * _DTDW == pytest.approx(Ep2, rel=RTOL)
+
+
+def test_tf_phase_eq12_weight_depends_on_the_scale_of_the_transform():
+    """Eq. 12 uses |u~0| of eq. 1 itself; the loss follows the data scale."""
+    syn, obs = _pair()
+    Gs, Go = _tf(syn, obs)
+    dphi = np.angle(Gs * np.conj(Go))
+    for amp in (1e-3, 1e3):
+        expected = 0.5 * np.sum(_w_log(amp * Go) ** 2 * dphi ** 2)
+        got = _tf_loss(alpha=1.0, dt=DT)(_t(amp * syn), _t(amp * obs))
+        assert float(got) == pytest.approx(expected, rel=RTOL)
+    # for |u~0| << 1 eq. 12 tends to |u~0| / max |u~0|
+    small = _tf_loss(alpha=1.0, dt=DT)(_t(1e-6 * syn), _t(1e-6 * obs))
+    amp_w = _tf_loss(alpha=1.0, dt=DT, weight="amplitude")(_t(syn), _t(obs))
+    assert float(small) == pytest.approx(float(amp_w), rel=1e-5)
+
+
+def test_tf_phase_amplitude_weight_is_fichtner_eq3b_with_wp_modulus():
+    """Eq. 3b, n = 2, with W_p = |u~0| / max |u~0| (Section 2.2.2)."""
+    syn, obs = _pair()
+    Gs, Go = _tf(syn, obs)
+    dphi = np.angle(Gs * np.conj(Go))
+    expected = 0.5 * np.sum(_w_amp(Go) ** 2 * dphi ** 2)
+    for kw in ({"dt": DT}, {}, {"transform_scale": "none"}):
+        got = _tf_loss(alpha=1.0, weight="amplitude", **kw)(_t(syn), _t(obs))
+        # this weight and dphi do not depend on the constants of eq. 1
+        assert float(got) == pytest.approx(expected, rel=RTOL)
+
+
+def test_tf_phase_sigma_in_seconds_is_the_window_of_fichtner_eq1():
+    """h(t) = (pi sigma^2)^(-1/4) exp(-t^2 / 2 sigma^2) with sigma in seconds."""
+    syn, obs = _pair()
+    sigma = 0.02                                           # 5 samples
+    Gs = np.stack([_gabor(syn[:, k], sigma_samples=sigma / DT) for k in range(3)])
+    Go = np.stack([_gabor(obs[:, k], sigma_samples=sigma / DT) for k in range(3)])
+    dphi = np.angle(Gs * np.conj(Go))
+    expected = (0.7 * 0.5 * np.sum((np.abs(Gs) - np.abs(Go)) ** 2)
+                + 0.3 * 0.5 * np.sum(_w_log(Go) ** 2 * dphi ** 2))
+    got = _tf_loss(alpha=0.3, sigma=sigma, dt=DT)(_t(syn), _t(obs))
+    assert float(got) == pytest.approx(expected, rel=RTOL)
+
+
+def test_tf_phase_cosine_option_is_weighted_one_minus_cos_of_fichtner_eq6_phase():
+    """phase_measure="cosine": sum w^2 (1 - cos dphi), dphi from eqs. 5-6."""
     syn, obs = _pair()
     Gs, Go = _tf(syn, obs)
     dphi = np.angle(Gs * np.conj(Go))                      # eqs. 5-6
-    # A_r / max_{t,f} A_r of Kristekova et al. (2009), eq. 14, per trace
-    w = np.abs(Go) / np.abs(Go).max(axis=(1, 2), keepdims=True)
+    w = _w_amp(Go)
     expected = np.sum(w ** 2 * (1.0 - np.cos(dphi)))
-    got = _tf_loss(alpha=1.0)(_t(syn), _t(obs))
+    got = _tf_loss(alpha=1.0, phase_measure="cosine", weight="amplitude",
+                   transform_scale="none")(_t(syn), _t(obs))
     assert float(got) == pytest.approx(expected, rel=RTOL)
     # same thing as 1/2 w^2 |exp(i phi_s) - exp(i phi_o)|^2 (Yuan 2020, eq. 14)
     unit = np.abs(Gs / np.abs(Gs) - Go / np.abs(Go)) ** 2
     assert float(got) == pytest.approx(0.5 * np.sum(w ** 2 * unit), rel=RTOL)
+    # with the weight of eq. 12
+    got = _tf_loss(alpha=1.0, phase_measure="cosine", dt=DT)(_t(syn), _t(obs))
+    assert float(got) == pytest.approx(
+        np.sum(_w_log(Go) ** 2 * (1.0 - np.cos(dphi))), rel=RTOL)
 
 
-def test_tf_phase_term_tends_to_fichtner_eq3b_n2_for_small_dphi():
-    """Fichtner et al. (2008), eq. 3b with n = 2, W_p = |u~0| / max |u~0|."""
+def test_tf_phase_cosine_option_tends_to_fichtner_eq3b_n2_for_small_dphi():
+    """2 (1 - cos dphi) against the dphi^2 of eq. 3b, same weight."""
     obs = _pair()[1]
     # synthetic = observed trace advanced by a small fraction of a sample
     # (linear phase ramp in the frequency domain), so every dphi is small
@@ -340,9 +412,13 @@ def test_tf_phase_term_tends_to_fichtner_eq3b_n2_for_small_dphi():
                        NT, axis=0)
     Gs, Go = _tf(syn, obs)
     dphi = np.angle(Gs * np.conj(Go))
-    w = np.abs(Go) / np.abs(Go).max(axis=(1, 2), keepdims=True)
+    w = _w_amp(Go)
     Ep2 = np.sum(w ** 2 * dphi ** 2) * _DTDW               # eq. 3b, n = 2
-    got = float(_tf_loss(alpha=1.0)(_t(syn), _t(obs))) * 2 * _DTDW
+    kw = dict(weight="amplitude", transform_scale="none")
+    exact = float(_tf_loss(alpha=1.0, **kw)(_t(syn), _t(obs))) * 2 * _DTDW
+    assert exact == pytest.approx(Ep2, rel=RTOL)
+    got = float(_tf_loss(alpha=1.0, phase_measure="cosine", **kw)(
+        _t(syn), _t(obs))) * 2 * _DTDW
     # x^2 - x^4/12 <= 2 (1 - cos x) <= x^2 for every x: the two misfits are
     # equal to second order only, so the tolerance is the fourth-order term.
     # (Bins without signal have an arbitrary dphi and a weight near zero.)
@@ -354,14 +430,20 @@ def test_tf_phase_term_tends_to_fichtner_eq3b_n2_for_small_dphi():
 
 
 def test_tf_phase_matches_docstring_formula():
-    """J = (1 - alpha) J_env + alpha J_phase."""
+    """J = (1 - alpha) J_env + alpha J_phase, default options."""
     syn, obs = _pair()
     alpha = 0.3
     Gs, Go = _tf(syn, obs)
-    Gs, Go = Gs / _C, Go / _C                              # un-normalised
     J_env = 0.5 * np.sum((np.abs(Gs) - np.abs(Go)) ** 2)
-    w = np.abs(Go) / np.abs(Go).max(axis=(1, 2), keepdims=True)
-    J_phase = np.sum(w ** 2 * (1.0 - np.cos(np.angle(Gs * np.conj(Go)))))
+    J_phase = 0.5 * np.sum((_w_log(Go) * np.angle(Gs * np.conj(Go))) ** 2)
+    got = _tf_loss(alpha=alpha, dt=DT)(_t(syn), _t(obs))
+    assert float(got) == pytest.approx(
+        (1 - alpha) * J_env + alpha * J_phase, rel=RTOL)
+    # without dt the time unit is one sample: eq. 1 with dt = 1
+    Gs1 = np.stack([_gabor(syn[:, k], dt=1.0) for k in range(3)])
+    Go1 = np.stack([_gabor(obs[:, k], dt=1.0) for k in range(3)])
+    J_env = 0.5 * np.sum((np.abs(Gs1) - np.abs(Go1)) ** 2)
+    J_phase = 0.5 * np.sum((_w_log(Go1) * np.angle(Gs1 * np.conj(Go1))) ** 2)
     got = _tf_loss(alpha=alpha)(_t(syn), _t(obs))
     assert float(got) == pytest.approx(
         (1 - alpha) * J_env + alpha * J_phase, rel=RTOL)

@@ -1,92 +1,132 @@
-"""Matching-filter moment misfit after the OTMF of Sun & Alkhalifah (2019).
+r"""Optimal transport of the matching filter (OTMF), Sun & Alkhalifah (2019).
 
 Sun & Alkhalifah (2019b) define a matching filter :math:`w` between the
 measured data :math:`d` and the predicted data :math:`p`,
 
 .. math::
 
-    d * w = p \\quad\\text{(Sun \\& Alkhalifah 2019b, eq. 7)}, \\qquad
-    w = \\mathcal F^{-1}\\!\\left[
-        \\frac{\\mathcal F[p]\\,\\overline{\\mathcal F[d]}}
-             {\\mathcal F[d]\\,\\overline{\\mathcal F[d]} + \\epsilon}\\right]
-        \\quad\\text{(eq. 8)},
+    d * w = p \quad\text{(Sun \& Alkhalifah 2019b, eq. 7)}, \qquad
+    w = \mathcal F^{-1}\!\left[
+        \frac{\mathcal F[p]\,\overline{\mathcal F[d]}}
+             {\mathcal F[d]\,\overline{\mathcal F[d]} + \epsilon}\right]
+        \quad\text{(eq. 8)},
 
-turn it into a probability distribution,
+with :math:`\epsilon` 10 % of the maximum of
+:math:`\mathcal F[d]\,\overline{\mathcal F[d]}` (text after eq. 8), turn it
+into a probability distribution,
 
 .. math::
 
-    \\tilde w = w^2 / \\|w\\|_2^2 \\quad\\text{(eq. 10)},
+    \tilde w = w^2 / \|w\|_2^2 \quad\text{(eq. 10)},
 
 and, with the lag interval :math:`[-T, T]` mapped to :math:`[0, 1]`, measure
 its Wasserstein distance to a delta function at zero lag,
 
 .. math::
 
-    J_{\\mathrm{OTMF}} = W_2^2(\\tilde w, \\delta)
-        = \\frac{\\int_0^1 |t - \\Delta^{-1}(\\tilde W(t))|^2\\, w^2(t)\\,dt}
-               {\\|w\\|_2^2}
-        \\quad\\text{(eq. 11)},
+    J_{\mathrm{OTMF}} = W_2^2(\tilde w, \delta)
+        = \frac{\int_0^1 |t - \Delta^{-1}(\tilde W(t))|^2\, w^2(t)\,dt}
+               {\|w\|_2^2}
+        \quad\text{(eq. 11)},
 
-where :math:`\\Delta` and :math:`\\tilde W` are the cumulative distributions of
-the target and of :math:`\\tilde w` (eq. 12).  In practice the target is a
-narrow Gaussian or the band-limited delta
-:math:`\\delta_{\\mathrm{appro}} = \\mathcal F^{-1}[|\\mathcal F[d]|^2 /
-(|\\mathcal F[d]|^2 + \\epsilon)]` (eq. 13).  When
-:math:`\\Delta^{-1}(\\tilde W(t))` is the constant 0.5, i.e. the target is an
-exact delta, eq. 11 becomes
-
-.. math::
-
-    J_{\\mathrm{AWI}} = \\int_0^1 (t - 0.5)^2\\, \\tilde w(t)\\,dt
-        \\quad\\text{(eq. 20)},
-
-which the paper identifies with the AWI functional (eqs. 19-20 and the text
-after eq. 20).
-
-This module evaluates, per trace,
+where :math:`\Delta` and :math:`\tilde W` are the cumulative distributions of
+the target and of :math:`\tilde w` (eq. 12).  "Because of the singularity
+involved in the Dirac delta function, in practice, we can use a Gaussian
+function with a small standard deviation, or we can approximate the
+band-limited Dirac delta function by a regularized deconvolution of the
+measured data itself",
 
 .. math::
 
-    W(\\omega) = \\frac{\\overline{S}\\,O}{|S|^2 + \\epsilon \\max_\\omega |S|^2},
-    \\qquad \\hat w = \\frac{g(w)}{\\sum_\\tau g(w)}, \\qquad
-    J = \\sum_\\tau \\tau^2\\, \\hat w(\\tau) \\;\\;(\\texttt{order=2}),
-    \\quad J = \\sum_\\tau |\\tau|\\, \\hat w(\\tau) \\;\\;(\\texttt{order=1}),
+    \delta_{\mathrm{appro}} = \mathcal F^{-1}\!\left[
+        \frac{\mathcal F[d]\,\overline{\mathcal F[d]}}
+             {\mathcal F[d]\,\overline{\mathcal F[d]} + \epsilon}\right]
+        \quad\text{(eq. 13)}.
 
-with :math:`S`, :math:`O` the spectra of the synthetic and observed traces and
-:math:`g` the ``positive`` transform (default :math:`g(w) = w^2`, eq. 10).
-These are :math:`W_2^2` and :math:`W_1` between :math:`\\hat w` and an exact
-delta at zero lag.
+When :math:`\Delta^{-1}(\tilde W(t))` is the constant 0.5 (exact delta),
+eq. 11 becomes
+
+.. math::
+
+    J_{\mathrm{AWI}} = \int_0^1 (t - 0.5)^2\, \tilde w(t)\,dt
+        \quad\text{(eq. 20)},
+
+which the paper identifies with the AWI functional (eqs. 19-20).
+
+With the defaults this module evaluates, per trace, eqs. 8, 10, 11 and 13:
+
+.. math::
+
+    w = \mathcal F^{-1}\!\left[\frac{S\,\overline{O}}
+            {|O|^2 + \epsilon \max_\omega |O|^2}\right], \quad
+    \delta_{\mathrm{appro}} = \mathcal F^{-1}\!\left[\frac{|O|^2}
+            {|O|^2 + \epsilon \max_\omega |O|^2}\right], \quad
+    \tilde w_i = \frac{w_i^2}{\sum_k w_k^2}, \quad
+    \tilde\delta_i = \frac{\delta_{\mathrm{appro},i}^2}
+                          {\sum_k \delta_{\mathrm{appro},k}^2},
+
+.. math::
+
+    J = \sum_i \bigl|\tau_i - \Delta^{-1}(\tilde W_i)\bigr|^2\, \tilde w_i,
+    \qquad \tilde W_i = \sum_{k \le i} \tilde w_k, \quad
+    \Delta_i = \sum_{k \le i} \tilde\delta_k ,
+
+with :math:`S`, :math:`O` the spectra of the synthetic and observed traces
+zero-padded to ``2 * nt`` samples, :math:`\epsilon = 0.1`, :math:`\tau_i` the
+lag in seconds (``-nt, ..., nt - 1`` samples) and :math:`\Delta^{-1}` the
+piecewise-linear inverse of the cumulative target.
+
+Options
+-------
+* ``target="gaussian"``: the target is a Gaussian of standard deviation
+  ``sigma`` seconds centred at zero lag, sampled on the lag axis and scaled
+  to unit sum (text before eq. 13).
+* ``target="delta"``: exact delta, :math:`\Delta^{-1} = 0`, so that
+  :math:`J = \sum_i \tau_i^2 \tilde w_i` (eq. 20).
+* ``direction="syn"``: the filter turns the synthetic into the observed
+  trace, :math:`\overline{S} O / (|S|^2 + \epsilon \max |S|^2)`; the
+  band-limited target is then built from the synthetic spectrum.
+  ``OTMFLoss(direction="syn", target="delta", epsilon=1e-4)`` is twice
+  ``AWILoss(direction="syn", solver="spectral")``.
+* ``order=1``: :math:`\sum_i |\tau_i - \Delta^{-1}(\tilde W_i)|\, \tilde w_i`
+  (:math:`W_1` with the same monotone map).
+* ``positive``: transform that makes the filter non-negative.
 
 Differences from the paper
 --------------------------
-* Target.  The target is the exact delta, so the distance is a moment of
-  :math:`\\hat w` and no cumulative distribution or quantile function is
-  computed.  With ``order=2`` and ``positive="square"`` this is eq. 20, not
-  eq. 11 with the Gaussian or band-limited target of eq. 13, and the value is
-  twice that of :class:`sweepx.loss.AWILoss` with the same ``dt`` and
-  ``epsilon``.  Identical traces give a small positive value; eq. 11 with the
-  target of eq. 13 gives zero.
-* Direction.  The filter maps the synthetic onto the observed trace (divided
-  by the synthetic spectrum).  Eqs. 7-8 map the measured onto the predicted
-  data (divided by the measured spectrum).
-* Stabiliser.  ``epsilon`` times the peak of :math:`|S|^2` of each trace,
-  default ``epsilon = 1e-4``; it depends on the synthetic and is
-  differentiated.  The paper uses 10 % of the peak of
-  :math:`|\\mathcal F[d]|^2` (text after eq. 8).
-* Lag axis.  :math:`\\tau` is in seconds over ``-nt, ..., nt - 1`` samples and
-  is not mapped to :math:`[0, 1]`; the value is :math:`(2\\,nt\\,dt)^2` times
-  that on the unit interval (``order=2``).  The spectral division is circular
-  on traces zero-padded to ``2 * nt`` samples.
-* ``order=1`` (first absolute moment) is not in the paper.  Adaptive
-  traveltime inversion (Sun & Alkhalifah 2019a, eq. 12) uses the square of
-  the mean lag :math:`\\int t\\,w^2 dt / \\|w\\|_2^2` instead; it is not
-  implemented here.
-* ``positive``.  The paper squares the filter (eq. 10) and mentions the
-  envelope and exponential encoding as alternatives.  ``"abs"`` and
-  ``"linear"`` are not in the paper; the envelope is not available.  For
-  ``"linear"`` with ``c=None`` the shift is the largest :math:`|w|` of the
-  whole batch plus ``1e-6`` and is differentiated.  ``"exp"`` is applied to
+* Target distribution.  Eq. 13 gives a signed function and the paper does not
+  say how it is made a distribution.  Here it receives the transform of the
+  filter (eq. 10: squared and divided by its sum).  For identical traces the
+  filter equals :math:`\delta_{\mathrm{appro}}`, so :math:`J = 0`, the
+  property stated in the paper (text after eq. 20).
+* Lag axis.  :math:`\tau` is in seconds and is not mapped to :math:`[0, 1]`;
+  the value is :math:`(2\,nt\,\Delta t)^2` times that on the unit interval
+  (``order=2``).  The paper does not give the length of the transforms; here
+  the traces are zero-padded to ``2 * nt`` samples and the division is
+  circular with that period.
+* Discretisation of eq. 11.  The integral is the sum over the lag samples,
+  the cumulative distributions are running sums and :math:`\Delta^{-1}` is
+  obtained by linear interpolation between samples, as in the paper (text
+  after eq. 3).  The paper adds a small constant to the target density to
+  make :math:`\Delta` strictly increasing; here flat parts of :math:`\Delta`
+  are skipped by the search and nothing is added.
+* Gradient.  Automatic differentiation of the discrete sum, not eqs. 14-17.
+  The index found by the search is piecewise constant; :math:`J` is
+  continuous and piecewise smooth in the synthetic.
+* Stabiliser.  ``epsilon`` times the peak of the power spectrum of each
+  trace that is divided by, default 0.1 as in the paper.  With
+  ``direction="syn"`` it depends on the synthetic and is differentiated.
+* ``direction="syn"``, ``order=1`` and the ``positive`` choices ``"abs"`` and
+  ``"linear"`` are not in the paper.  The paper mentions the envelope and
+  exponential encoding as alternatives to the square; the envelope is not
+  available.  For ``"linear"`` with ``c=None`` the shift is the largest
+  :math:`|w|` of the whole batch plus ``1e-6`` and is differentiated; the
+  same shift is applied to the band-limited target.  ``"exp"`` is applied to
   the unscaled filter, so the result depends on the filter amplitude.
+  Adaptive traveltime inversion (Sun & Alkhalifah 2019a, eq. 12), the square
+  of the mean lag, is not implemented.
+* A synthetic trace of zeros gives a zero filter; the sum in eq. 10 is
+  clamped at ``1e-12`` and the gradient of that trace is zero.
 * ``reduction="mean"`` (default) averages the per-trace values.
 * ``mask`` is applied as a mute to both traces before the filter is
   computed; traces that are masked everywhere are left out.
@@ -117,12 +157,37 @@ from ._utils import normalize_density, positive_transform
 from .base import BaseFWILoss
 
 
-class OTMFLoss(BaseFWILoss):
-    """Moment of the matching-filter distribution about zero lag.
+def _quantile_map(
+    wp: torch.Tensor, tp: torch.Tensor, lag: torch.Tensor, dt: float
+) -> torch.Tensor:
+    r"""Lag :math:`\Delta^{-1}(\tilde W_i)` that sample ``i`` is transported to.
 
-    With the defaults this is Sun & Alkhalifah (2019b), eq. 20 (exact delta
-    target), not their eq. 11 with a band-limited target; see the module
-    docstring.
+    ``wp`` and ``tp`` are densities of shape ``(N, n)`` with unit sum on the
+    lag axis ``lag``.  The cumulative target is inverted by linear
+    interpolation between samples.
+    """
+    n = wp.shape[-1]
+    Wc = torch.cumsum(wp, dim=-1)                         # eq. 12
+    Dc = torch.cumsum(tp, dim=-1)                         # eq. 12
+    # Both running sums end at one up to round-off; keep Wc inside the range
+    # of Dc so that the last samples are not sent to the end of the lag axis.
+    Wc = torch.minimum(Wc, Dc[..., -1:].detach())
+    # First sample j with Dc[j] >= Wc[i]; flat parts of Dc are skipped.
+    j = torch.searchsorted(Dc.detach().contiguous(), Wc.detach().contiguous())
+    j = j.clamp_(max=n - 1)
+    d_hi = torch.gather(Dc, -1, j)
+    d_lo = torch.gather(Dc, -1, (j - 1).clamp_(min=0))
+    d_lo = torch.where(j > 0, d_lo, torch.zeros_like(d_lo))
+    frac = ((Wc - d_lo) / (d_hi - d_lo).clamp_min(torch.finfo(wp.dtype).tiny)).clamp(0.0, 1.0)
+    return lag[j] - (1.0 - frac) * dt
+
+
+class OTMFLoss(BaseFWILoss):
+    r"""OTMF misfit of Sun & Alkhalifah (2019b), eqs. 8, 10, 11 and 13.
+
+    Wasserstein distance between the normalised squared matching filter and a
+    band-limited delta at zero lag.  See the module docstring for the
+    formulas and the differences from the paper.
 
     Parameters
     ----------
@@ -130,16 +195,27 @@ class OTMFLoss(BaseFWILoss):
         Sampling interval in seconds.
     epsilon
         Stabiliser of the spectral division, relative to the peak of the
-        power spectrum of each synthetic trace.  Default 1e-4.
+        power spectrum of the trace that is divided by.  Default 0.1
+        (text after eq. 8).
     positive
         Transform that maps the filter :math:`w` to a non-negative signal:
         ``"square"`` (default; eq. 10), ``"abs"``, ``"linear"`` or ``"exp"``.
     c
         Shift for ``positive="linear"``.  ``None`` uses the largest
-        :math:`|w|` of the batch plus ``1e-6``.
+        :math:`|w|` of the batch plus ``1e-6``.  Only for
+        ``positive="linear"``.
     order
-        ``2`` (default) for :math:`\\sum_\\tau \\tau^2 \\hat w(\\tau)`,
-        ``1`` for :math:`\\sum_\\tau |\\tau| \\hat w(\\tau)`.
+        ``2`` (default): :math:`W_2^2`, eq. 11.  ``1``: :math:`W_1`.
+    direction
+        ``"obs"`` (default): the filter turns the observed into the synthetic
+        trace and the division is by the observed spectrum (eqs. 7-8).
+        ``"syn"``: the filter turns the synthetic into the observed trace.
+    target
+        ``"bandlimited"`` (default): eq. 13.  ``"gaussian"``: Gaussian of
+        standard deviation ``sigma``.  ``"delta"``: exact delta (eq. 20).
+    sigma
+        Standard deviation in seconds of the Gaussian target; required for,
+        and only used with, ``target="gaussian"``.
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute to both
         data sets; traces that are masked everywhere are left out.
@@ -148,10 +224,13 @@ class OTMFLoss(BaseFWILoss):
     def __init__(
         self,
         dt: float = 1.0,
-        epsilon: float = 1e-4,
+        epsilon: float = 0.1,
         positive: str = "square",
         c: "float | None" = None,
         order: int = 2,
+        direction: str = "obs",
+        target: str = "bandlimited",
+        sigma: "float | None" = None,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:
@@ -162,13 +241,31 @@ class OTMFLoss(BaseFWILoss):
             raise ValueError(f"epsilon must be >= 0, got {epsilon}")
         if positive not in ("square", "abs", "linear", "exp"):
             raise ValueError(f"unknown positive='{positive}'")
+        if c is not None and positive != "linear":
+            raise ValueError("c is only used with positive='linear'")
         if order not in (1, 2):
             raise ValueError(f"order must be 1 or 2, got {order}")
+        if direction not in ("obs", "syn"):
+            raise ValueError(f"direction must be 'obs' or 'syn', got {direction!r}")
+        if target not in ("bandlimited", "gaussian", "delta"):
+            raise ValueError(
+                f"target must be 'bandlimited', 'gaussian' or 'delta', got {target!r}"
+            )
+        if target == "gaussian":
+            if sigma is None:
+                raise ValueError("target='gaussian' needs sigma (seconds)")
+            if sigma <= 0:
+                raise ValueError(f"sigma must be > 0, got {sigma}")
+        elif sigma is not None:
+            raise ValueError("sigma is only used with target='gaussian'")
         self.dt = float(dt)
         self.epsilon = float(epsilon)
         self.positive = positive
         self.c = float(c) if c is not None else None
         self.order = int(order)
+        self.direction = direction
+        self.target = target
+        self.sigma = float(sigma) if sigma is not None else None
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         s, o, _index, _ntr = self._live_traces(syn, obs)
@@ -176,18 +273,18 @@ class OTMFLoss(BaseFWILoss):
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
-        # ---- matching filter, synthetic -> observed (same as AWILoss) -----
-        # Eq. 8 has the opposite direction (divided by the measured data).
+        # ---- matching filter ---------------------------------------------
+        # direction="obs": d * w = p, divided by the observed spectrum.
+        a, b = (o, s) if self.direction == "obs" else (s, o)
         n_pad = 2 * nt
-        S = torch.fft.rfft(s, n=n_pad)
-        O = torch.fft.rfft(o, n=n_pad)
-        Sa = S.abs() ** 2
-        eps_floor = self.epsilon * Sa.amax(dim=-1, keepdim=True).clamp_min(1e-30)
-        W = torch.conj(S) * O / (Sa + eps_floor)
-        w = torch.fft.irfft(W, n=n_pad)
+        A = torch.fft.rfft(a, n=n_pad)
+        B = torch.fft.rfft(b, n=n_pad)
+        Aa = A.abs() ** 2
+        eps_floor = self.epsilon * Aa.amax(dim=-1, keepdim=True).clamp_min(1e-30)
+        w = torch.fft.irfft(torch.conj(A) * B / (Aa + eps_floor), n=n_pad)  # eq. 8
         w = torch.fft.fftshift(w, dim=-1)                     # zero lag at centre
 
-        # ---- preprocess to a non-negative density on lag axis ------------
+        # ---- filter as a distribution on the lag axis --------------------
         c_param = self.c
         if self.positive == "linear" and c_param is None:
             # Kept in the graph: the constant depends on the synthetic.
@@ -195,28 +292,51 @@ class OTMFLoss(BaseFWILoss):
         wp = positive_transform(w, method=self.positive, c=c_param)
         wp = normalize_density(wp, dim=-1)                    # eq. 10
 
-        # ---- moment-of-density wrt delta_0 -------------------------------
         lag = (torch.arange(n_pad, device=s.device, dtype=s.dtype) - n_pad // 2) * self.dt
-        if self.order == 2:
-            per_trace = (lag * lag * wp).sum(dim=-1)          # eq. 20, lag in s
+
+        # ---- transport map to the target ---------------------------------
+        if self.target == "delta":
+            dist = lag.abs().expand_as(wp)                    # Delta^-1 = 0, eq. 20
         else:
-            per_trace = (lag.abs() * wp).sum(dim=-1)          # not in the paper
+            if self.target == "bandlimited":
+                delta = torch.fft.irfft(Aa / (Aa + eps_floor), n=n_pad)   # eq. 13
+                delta = torch.fft.fftshift(delta, dim=-1)
+                tp = positive_transform(delta, method=self.positive, c=c_param)
+            else:
+                tp = torch.exp(-0.5 * (lag / self.sigma) ** 2).expand_as(wp)
+            tp = normalize_density(tp, dim=-1)
+            dist = (lag - _quantile_map(wp, tp, lag, self.dt)).abs()
+
+        if self.order == 2:
+            per_trace = (dist * dist * wp).sum(dim=-1)        # eq. 11, lag in s
+        else:
+            per_trace = (dist * wp).sum(dim=-1)               # not in the paper
 
         return self._reduce_traces(per_trace, _index, _ntr)
+
+    def extra_repr(self) -> str:  # pragma: no cover - cosmetic
+        return (f"dt={self.dt}, epsilon={self.epsilon}, "
+                f"direction={self.direction!r}, target={self.target!r}, "
+                f"positive={self.positive!r}, order={self.order}, "
+                f"reduction={self.reduction!r}")
 
 
 def otmf_loss(
     syn: torch.Tensor,
     obs: torch.Tensor,
     dt: float = 1.0,
-    epsilon: float = 1e-4,
+    epsilon: float = 0.1,
     positive: str = "square",
     c: "float | None" = None,
     order: int = 2,
+    direction: str = "obs",
+    target: str = "bandlimited",
+    sigma: "float | None" = None,
     reduction: str = "mean",
 ) -> torch.Tensor:
     return OTMFLoss(
-        dt=dt, epsilon=epsilon, positive=positive, c=c, order=order, reduction=reduction
+        dt=dt, epsilon=epsilon, positive=positive, c=c, order=order,
+        direction=direction, target=target, sigma=sigma, reduction=reduction,
     )(syn, obs)
 
 

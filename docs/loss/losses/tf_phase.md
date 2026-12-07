@@ -1,8 +1,8 @@
 # Time-frequency envelope and phase misfit
 
 `TimeFrequencyPhaseLoss` maps each trace to the time-frequency plane with a
-Gaussian-windowed Fourier transform and compares amplitudes and phases there,
-after Fichtner, Kennett, Igel & Bunge (2008).
+Gaussian-windowed Fourier transform and compares amplitudes and phases there.
+It is the misfit of Fichtner, Kennett, Igel & Bunge (2008).
 
 ## Definition
 
@@ -14,67 +14,102 @@ synthetic and observed traces, $G = |G|\,e^{i\phi}$.
 | Gabor transform | $\tilde u(t,\omega) = \frac{1}{\sqrt{2\pi}}\int u(\tau)\,h^*(\tau-t)\,e^{-i\omega\tau}d\tau$, $h(t) = (\pi\sigma^2)^{-1/4}e^{-t^2/2\sigma^2}$ | Fichtner et al. 2008, eq. 1 and the text after it |
 | Envelope misfit | $E_e^n = \iint W_e^n\,[\,\lvert\tilde u\rvert - \lvert\tilde u^0\rvert\,]^n\,dt\,d\omega$ | Fichtner et al. 2008, eq. 3a |
 | Phase misfit | $E_p^n = \iint W_p^n\,[\phi - \phi^0]^n\,dt\,d\omega$ | Fichtner et al. 2008, eq. 3b |
-| Phase difference | phase of $\tilde u\,\tilde u^{0*}$ | Fichtner et al. 2008, eqs. 5-6 |
+| Phase difference | $\Delta\phi = -i\,\mathrm{Ln}\,\dfrac{\tilde u\,\tilde u^{0*}}{\lvert\tilde u\,\tilde u^{0*}\rvert}\in(-\pi,\pi]$ | Fichtner et al. 2008, eqs. 5-6 |
+| Phase weight | $W_p = \dfrac{\log(1+\lvert\tilde u^0\rvert)}{\max_{\omega,t}\log(1+\lvert\tilde u^0\rvert)}$ | Fichtner et al. 2008, eq. 12 (used in Section 2.2.4) |
 | Envelope term (code) | $J_\mathrm{env} = \tfrac12\sum_{t,\omega}(\lvert G_\mathrm{s}\rvert - \lvert G_\mathrm{o}\rvert)^2$ | eq. 3a with $n=2$, $W_e=1$ |
-| Phase term (code) | $J_\mathrm{phase} = \tfrac12\sum_{t,\omega} w^2\,\lvert e^{i\phi_\mathrm{s}} - e^{i\phi_\mathrm{o}}\rvert^2 = \sum_{t,\omega} w^2(1-\cos\Delta\phi)$ | differs from eq. 3b; form of Yuan et al. 2020, eq. 14 per bin |
-| Weight (code) | $w = \lvert G_\mathrm{o}\rvert/\max_{t,\omega}\lvert G_\mathrm{o}\rvert$ | amplitude factor of Kristeková et al. 2009, eq. 14; proportional to $W_p = \lvert\tilde u^0\rvert$ of Fichtner et al. 2008, Section 4.1 |
+| Phase term (code, default) | $J_\mathrm{phase} = \tfrac12\sum_{t,\omega}(W_p\,\Delta\phi)^2$ | eq. 3b with $n=2$, eqs. 5-6, eq. 12 |
+| Phase term, `phase_measure="cosine"` | $\tfrac12\sum_{t,\omega} W_p^2\,\lvert e^{i\phi_\mathrm{s}} - e^{i\phi_\mathrm{o}}\rvert^2 = \sum_{t,\omega} W_p^2(1-\cos\Delta\phi)$ | not eq. 3b; form of Yuan et al. 2020, eq. 14 per point |
+| Weight, `weight="amplitude"` | $W_p = \lvert G_\mathrm{o}\rvert/\max_{t,\omega}\lvert G_\mathrm{o}\rvert$ | $W_p = \lvert\tilde u\rvert$ of Fichtner et al. 2008, Section 2.2.2, over its maximum; amplitude factor of Kristeková et al. 2009, eq. 14 |
 | Combination (code) | $J = (1-\alpha)\,J_\mathrm{env} + \alpha\,J_\mathrm{phase}$ | not from the cited papers |
+
+## Options
+
+| Argument | Values | Meaning |
+|---|---|---|
+| `phase_measure` | `"difference"` (default), `"cosine"` | $\Delta\phi^2$ of eq. 3b, or $2(1-\cos\Delta\phi)$ |
+| `weight` | `"log"` (default), `"amplitude"` | eq. 12, or $\lvert G_\mathrm{o}\rvert/\max\lvert G_\mathrm{o}\rvert$ |
+| `sigma`, `dt` | seconds | width of the Gaussian window; `sigma` needs `dt` |
+| `sigma_samples` | samples | width of the window in samples (default `n_fft / 6` when `sigma` is not given) |
+| `transform_scale` | `"eq1"` (default), `"none"` | with or without the constants of eq. 1 |
+
+`TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude",
+transform_scale="none")` gives $\sum w^2(1-\cos\Delta\phi)$ on the plain
+windowed sum.
+
+Fichtner et al. (2008, Section 2.2.3) recommend $\sigma$ equal to the dominant
+period of the data.  The dominant period is not estimated from the data; pass
+it:
+
+```python
+from sweepx.loss import TimeFrequencyPhaseLoss
+# 8 Hz data sampled at 4 ms: sigma = 0.125 s = 31 samples, n_fft >= 4 sigma
+loss = TimeFrequencyPhaseLoss(alpha=1.0, sigma=0.125, dt=0.004, n_fft=128)
+value = loss(syn, obs)
+```
+
+`alpha=0` gives the envelope term alone and `alpha=1` the phase term alone.
+`n_fft` must not exceed the trace length and must be at least four times the
+window width in samples.
 
 ## Differences from the paper
 
-* The phase term is not eq. 3b.  $\Delta\phi^2$ is replaced by
-  $|e^{i\phi_\mathrm{s}}-e^{i\phi_\mathrm{o}}|^2 = 2(1-\cos\Delta\phi)$.  The
-  two agree to second order in $\Delta\phi$.  At $\Delta\phi=\pi$ the term is
-  4 instead of $\pi^2$ and its derivative with respect to $\Delta\phi$ is
-  zero.
-* The transform is a short-time Fourier transform, as in Fichtner et al.
-  (2008).  Kristeková et al. (2006, 2009) use a continuous wavelet transform
-  with a Morlet wavelet (Kristeková et al. 2009, eqs. 4-6); that transform is
-  not implemented.
-* `torch.stft` is used with a Gaussian window of `n_fft` samples that is not
-  normalised, a frame every `hop_length` samples (default `n_fft // 4`),
-  reflect padding at both trace ends and non-negative frequencies only.
-* `sigma_samples` is given in samples (default `n_fft / 6`) and does not
-  follow the sampling interval or the frequency band.  Fichtner et al. (2008,
-  Section 2.2.3) recommend $\sigma$ equal to the dominant period of the data.
 * The value is $\tfrac12\sum(\cdot)^2$ over frames and frequencies, without
-  $dt\,d\omega$ and without the $n$-th root that turns eqs. 3a-3b into norms.
+  $dt\,d\omega$ and without the square root that turns eqs. 3a-3b into norms.
   The default `reduction="mean"` divides by the number of time-frequency
-  points.  The single-valued misfits of Kristeková et al. are normalised by
-  the energy of the reference transform; no such normalisation is applied.
+  points.
+* The transform is discrete: `torch.stft` with a Gaussian window cut to
+  `n_fft` samples, a frame every `hop_length` samples (default `n_fft // 4`;
+  the paper integrates over all $t$), reflect padding at both trace ends, and
+  the `n_fft // 2 + 1` non-negative frequencies up to Nyquist (the paper
+  integrates over all $\omega$).  The phase reference of each frame is the
+  frame start, which leaves $\Delta\phi$ and the moduli unchanged.
+* `transform_scale="eq1"` multiplies the discrete sum by
+  $\Delta t\,(\pi\sigma^2)^{-1/4}/\sqrt{2\pi}$.  Without `dt` the time unit is
+  one sample.  The weight of eq. 12 depends on the absolute size of
+  $|\tilde u^0|$, hence on the units of the data and of time: for
+  $|\tilde u^0|\ll1$ it tends to $|\tilde u^0|/\max|\tilde u^0|$ and for
+  $|\tilde u^0|\gg1$ it flattens and gives weight to points with little
+  signal.  The paper does not say how the data are scaled before eq. 12 is
+  applied.
+* $W_p$ is computed from the observed data, per trace.  The derivative of
+  $\Delta\phi$ with respect to the synthetic grows as $1/|G_\mathrm{s}|$, and
+  a weight built from the observed data does not bound it where the synthetic
+  is much weaker than the observed data.  No floor is applied.
+* The wrapped phase difference is discontinuous at $\Delta\phi=\pm\pi$ (a
+  cycle skip; Fichtner et al. 2008, Sections 2.2.1 and 2.2.4).
+  $(W_p\Delta\phi)^2$ is continuous there with a kink: its derivative changes
+  sign.  For a time shift $\tau$ of a whole trace, $\Delta\phi=-\omega\tau$,
+  so the point at frequency $\omega$ reaches the kink at
+  $\tau=\pi/\omega$, the high frequencies first.
+* A time-frequency point where $G_\mathrm{s}$ or $G_\mathrm{o}$ is zero or
+  below the smallest normal floating-point number gets $\Delta\phi=0$ and zero
+  gradient.
 * The envelope term has no weight and no normalisation.  It scales with the
-  squared data amplitude and the phase term does not depend on amplitude, so
-  the balance set by `alpha` depends on the scaling of the data.
-* The amplitudes are $\sqrt{|G|^2+\epsilon}$ with an absolute `eps` (default
-  `1e-12`).  A bin that is exactly zero contributes a zero unit phasor with
-  zero gradient.
+  squared data amplitude and with the constants of eq. 1, so the balance set
+  by `alpha` depends on the scaling of the data, on `dt` and on
+  `transform_scale`.
+* `eps` (absolute, default `1e-12`) enters the envelope term, whose amplitudes
+  are $\sqrt{|G|^2+\epsilon}$, and, with `phase_measure="cosine"`, the unit
+  phasors and the weight.  It does not enter the phase term with
+  `phase_measure="difference"`.
+* Kristeková et al. (2006, 2009) define the same phase difference on a
+  continuous wavelet transform with a Morlet wavelet (Kristeková et al. 2009,
+  eqs. 4-6, 10) and normalise the single-valued misfits by the energy of the
+  reference transform.  Neither is implemented.
 * `mask` is applied as a mute to both traces before the transform; traces
   that are masked everywhere are left out of the reduction.
   `reduction="none"` returns `(n_traces, n_fft // 2 + 1, n_frames)`.
 
-## API
-
-```python
-from sweepx.loss import TimeFrequencyPhaseLoss
-TimeFrequencyPhaseLoss(alpha=0.5, n_fft=128, sigma_samples=20)(syn, obs)
-```
-
-`alpha=0` gives the envelope term alone and `alpha=1` the phase term alone.
-`n_fft` must not exceed the trace length.  A larger `n_fft` with a larger
-`sigma_samples` gives finer frequency resolution and coarser time resolution.
-
 ## Tests
 
-`tests/loss/test_tf_phase.py` checks:
-
-* zero for identical signals, for all $\alpha$,
-* the loss at $\alpha=0.5$ is the mean of the losses at $\alpha=0$ and
-  $\alpha=1$,
-* the envelope term is zero for a polarity reversal and the phase term is not,
-* growth with shift,
-* the phase term per time-frequency point is at most 2,
-* gradients flow,
-* parameter and shape validation.
+`tests/loss/test_paper_eqs_phase.py` evaluates eq. 1 by quadrature in numpy
+and checks eq. 3a, eq. 3b with the weight of eq. 12 and with
+$W_p=|\tilde u^0|/\max|\tilde u^0|$, the window with `sigma` in seconds, and
+the cosine option (relative tolerance $10^{-10}$).
+`tests/loss/test_tf_phase.py` checks zero for identical signals, the bounds
+per time-frequency point, the cosine option against its formula, traces with
+silent parts, dead and masked traces, the directional derivative against
+finite differences, and argument validation.
 
 ## References
 

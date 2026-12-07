@@ -38,7 +38,7 @@ from sweepx.loss import (  # noqa: E402
     FrequencyAmplitudeLoss,
     FrequencyDomainL2Loss,
     FrequencyPhaseLoss,
-    LaplaceL2Loss,
+    DampedL2Loss,
     LogarithmicShinMinLoss,
 )
 
@@ -125,7 +125,7 @@ def run() -> dict:
         ("FreqAmplitude",       FrequencyAmplitudeLoss(reduction="sum"), "C1"),
         ("FreqPhase",           FrequencyPhaseLoss(reduction="sum"), "C2"),
         ("ShinMin log",         LogarithmicShinMinLoss(reduction="sum"), "C3"),
-        ("LaplaceL2 (s=5, dt=1e-3)", LaplaceL2Loss(s=5.0, dt=dt, reduction="sum"), "C4"),
+        ("LaplaceL2 (s=5, dt=1e-3)", DampedL2Loss(s=5.0, dt=dt, reduction="sum"), "C4"),
     ]
     for entry in cfg:
         label, loss_fn, color = entry[0], entry[1], entry[2]

@@ -2,85 +2,159 @@
 
 `CrossCorrelationTraveltimeLoss` measures a time shift between each synthetic
 trace and the observed one from their cross-correlation and returns half its
-square (Luo & Schuster 1991).  The shift is a centroid of the correlation,
-not its argmax.
+square (Luo & Schuster 1991).  By default the shift is the lag of the maximum
+of the correlation and the gradient is the one of the connective function of
+the paper.  A centroid of the correlation is available as a soft pick.
 
 ## Definition
 
 | Quantity | Formula | Paper |
 |---|---|---|
 | Cross-correlation | $c(\tau) = \sum_t d_\mathrm{syn}(t)\,d_\mathrm{obs}(t+\tau)$ | Luo & Schuster 1991, crosscorrelation function $f(x_r,\tau;x_s)$ before eq. 2 (without $1/A_\mathrm{obs}$); van Leeuwen & Mulder 2010, eq. 6 |
-| Traveltime residual of the papers (not computed) | $f(x_r,\Delta\tau;x_s) = \max\{f(x_r,\tau;x_s)\mid\tau\in[-T,T]\}$ | Luo & Schuster 1991, eq. 2; van Leeuwen & Mulder 2010, eq. 8 |
-| Lag estimate (computed) | $\tau^\star = \dfrac{\sum_\tau \tau\,[c(\tau)]_+^{\,p}\,w(\tau)}{\max\bigl(\sum_\tau [c(\tau)]_+^{\,p}\,w(\tau),\,10^{-12}\bigr)}$ | not in the cited papers |
-| Misfit | $S = \tfrac12\sum_s\sum_r \Delta\tau(x_r,x_s)^2$, evaluated with $\Delta\tau = \tau^\star\,dt$ | Luo & Schuster 1991, eq. 4; Gao et al. 2023, eq. 8 |
+| Traveltime residual, `pick="peak"` (default) | $f(x_r,\Delta\tau;x_s) = \max\{f(x_r,\tau;x_s)\mid\tau\in[-T,T]\}$ | Luo & Schuster 1991, eq. 2; van Leeuwen & Mulder 2010, eq. 8 |
+| Misfit | $S = \tfrac12\sum_s\sum_r \Delta\tau(x_r,x_s)^2$ | Luo & Schuster 1991, eq. 4; Gao et al. 2023, eq. 8 |
+| Connective function | $\dot f_{\Delta\tau} = \int \dot d_\mathrm{obs}(t+\Delta\tau)\,d_\mathrm{syn}(t)\,dt = 0$ | Luo & Schuster 1991, eq. 3 |
+| Derivative of the residual | $\dfrac{\partial\Delta\tau}{\partial d_\mathrm{syn}(t)} = \dfrac{\dot d_\mathrm{obs}(t+\Delta\tau)}{E}$, $E = -\int \ddot d_\mathrm{obs}(t+\Delta\tau)\,d_\mathrm{syn}(t)\,dt$ | Luo & Schuster 1991, eq. 7b |
+| Adjoint source | $\dfrac{\partial S}{\partial d_\mathrm{syn}(t)} = \dfrac{\Delta\tau\,\dot d_\mathrm{obs}(t+\Delta\tau)}{E}$ | $-\tfrac12$ times the pseudo-residual of Luo & Schuster 1991, eq. 8b |
+| Lag estimate, `pick="soft"` | $\tau^\star = \dfrac{\sum_\tau \tau\,[c(\tau)]_+^{\,p}\,w(\tau)}{\max\bigl(\sum_\tau [c(\tau)]_+^{\,p}\,w(\tau),\,10^{-12}\bigr)}$, misfit $\tfrac12(\tau^\star dt)^2$ | not in the cited papers |
 
-$[c]_+ = \max(c, 0)$, $p$ is `power` and $w(\tau) = \exp(-\tau^2/2\sigma^2)$
-is an optional Gaussian gate around zero lag (`sigma`, in samples; $w=1$ when
-`sigma=None`).  The observed trace is the one that is shifted, so an observed
-arrival later than the synthetic one gives a positive lag.  The correlation
-is computed with zero-padded FFTs in $O(n_t\log n_t)$.
+The observed trace is the one that is shifted, so an observed arrival later
+than the synthetic one gives a positive lag.  The correlation is computed
+with zero-padded FFTs in $O(n_t\log n_t)$.
+
+The pseudo-residual of eq. 8b, $\delta\tau = -(2/E)\,\dot
+d_\mathrm{obs}(t+\Delta\tau)\,\Delta\tau$, differs from the adjoint source
+by the factor 2 of the velocity derivative of the wavefield (eq. 7c) and the
+sign of the descent direction $\gamma = -\partial S/\partial c$ (eq. 6).
+
+### Discretisation of the peak pick
+
+The maximum is searched on the sample grid (lag $k_0$) and refined by the
+parabola through $c(k_0-1)$, $c(k_0)$, $c(k_0+1)$:
+
+$$
+\Delta\tau = (k_0+\delta)\,dt,\qquad
+\delta = \frac{c(k_0-1)-c(k_0+1)}{2\,[c(k_0-1)-2c(k_0)+c(k_0+1)]} .
+$$
+
+$k_0$ is held fixed in the derivative and autograd differentiates $\delta$.
+This is eq. 7b with
+
+$$
+\dot d_\mathrm{obs}(t+\Delta\tau)\to\frac{d_{t+k_0+1}-d_{t+k_0-1}}{2\,dt}
++\delta\,\frac{d_{t+k_0+1}-2d_{t+k_0}+d_{t+k_0-1}}{dt},\qquad
+E\to-\sum_t d_{\mathrm{syn},t}\,\frac{d_{t+k_0+1}-2d_{t+k_0}+d_{t+k_0-1}}{dt^2}
+$$
+
+($d = d_\mathrm{obs}$, zero outside the record).  The gradient is the exact
+derivative of the discrete misfit as long as $k_0$ does not change.
+
+### Soft pick
+
+$[c]_+ = \max(c, 0)$, $p$ is `power` (default 2) and $w(\tau) =
+\exp(-\tau^2/2\sigma^2)$ is an optional Gaussian gate around zero lag
+(`sigma`, in samples; $w=1$ when `sigma=None`).  The gradient is that of the
+centroid.  The centroid equals the peak pick when $[c]_+^p w$ is symmetric
+about its peak, as for one noise-free event shifted in time.  All lags
+contribute to it, so noise pulls $\tau^\star$ towards zero lag and several
+events with different shifts are averaged.  `power` and `sigma` raise
+`ValueError` with `pick="peak"`.
 
 ## Differences from the papers
 
-* $\tau^\star$ is a centroid, not the argmax of Luo & Schuster (1991, eq. 2).
-  The centroid formula appears neither in Luo & Schuster (1991) nor in van
-  Leeuwen & Mulder (2010).  It equals the argmax when $[c]_+^p w$ is
-  symmetric about its peak, as for one noise-free event shifted in time.
-  All lags contribute to it, so noise and several events with different
-  shifts move $\tau^\star$ away from the argmax; a larger `power` or a gate
-  `sigma` reduces this.
-* Luo & Schuster search $\tau\in[-T,T]$ on windowed transmitted arrivals.  By
-  default all lags $-(n_t-1),\dots,n_t-1$ are used; `sigma` applies a
-  Gaussian taper, not a hard limit.
+* Peak pick: the argmax is taken on the sample grid and refined with a
+  three-point parabola; Luo & Schuster (1991) do not say how the maximum is
+  located.  The time derivatives of eq. 7b are the finite differences above.
+* Peak pick: the misfit is piecewise smooth.  When the maximum switches from
+  one lobe of the correlation to another, $\Delta\tau$ jumps (by about one
+  period for cycle skipping, by the separation of two events when a cross
+  term takes over) and the gradient is not defined at the switch.  When $k_0$
+  moves to the neighbouring sample the parabola changes and $\Delta\tau$ has
+  a small jump, which vanishes as $(f\,dt)^2$ for band-limited data.
+* Peak pick: when the maximum is at an end of the lag window, eq. 3 does not
+  hold (Luo & Schuster 1991, text before eq. 3).  The end lag is returned
+  without refinement and the gradient of that trace is zero.  The same holds
+  for a flat maximum (zero curvature).
+* Luo & Schuster search $\tau\in[-T,T]$ on windowed transmitted arrivals.
+  `max_lag` is $T$ in samples and restricts both picks to the lags
+  $-T,\dots,T$; by default all lags $-(n_t-1),\dots,n_t-1$ are used.  `sigma`
+  (soft pick only) applies a Gaussian taper, not a hard limit.  The windowing
+  of the transmitted arrival is left to `mask`.
 * The correlation is not divided by the peak observed amplitude
-  $A_\mathrm{obs}$.  The centroid is a ratio and does not depend on the scale
-  of either trace.
-* The gradient is that of the centroid, obtained by autograd.  It is not the
-  gradient of Luo & Schuster, who differentiate the connective function
-  (eq. 3) and back-propagate the pseudo-residual of eq. 8b.
-* The weighted-norm criterion $\phi_W = \|W\cdot C\|_2^2$ proposed by van
-  Leeuwen & Mulder (2010, eq. 12, weights of eqs. 14–15) is not implemented.
-  Their picking misfit $\phi_{\max} = (\Delta t)^2$ (eq. 9) has no factor 1/2.
-* Gao et al. (2023, eq. 10) shift the synthetic trace, which changes the sign
-  of the lag and not the misfit.
-* `dt` defaults to 1, which gives the misfit in samples squared.
-  `reduction="mean"` (default) divides the sum of eq. 4 by the number of
+  $A_\mathrm{obs}$.  Neither pick depends on the scale of either trace, and
+  $A_\mathrm{obs}$ cancels in eq. 7b.
+* `dt` defaults to 1, which gives the misfit in samples squared; with `dt` in
+  seconds it is in seconds squared.  The gradient is with respect to the
+  samples of the synthetic trace: the integrals of eq. 7b are sums over
+  samples in the numerator and in $E$, and their `dt` cancel.
+* `reduction="mean"` (default) divides the sum of eq. 4 by the number of
   traces.
-* A trace pair whose correlation has no positive value gives $\tau^\star=0$.
+* A trace pair whose correlation has no positive value (for example an
+  all-zero synthetic trace) gives a zero residual and a zero gradient.
 * The mask is applied as a mute to both data sets before the correlation;
   traces that are masked everywhere are left out.
+* van Leeuwen & Mulder (2010): eq. 6 (correlation) and eq. 8 (picked shift)
+  are implemented by the peak pick.  Their picking misfit $\phi_{\max} =
+  (\Delta t)^2$ (eq. 9) is twice the per-trace value returned here.  The
+  criterion that the paper proposes, the weighted norm $\phi_W = \|W\cdot
+  C\|_2^2$ (eq. 12) with the weights of eqs 14–15, is a different misfit and
+  is not implemented by this class.
+* Gao et al. (2023, eq. 10) shift the synthetic trace, which changes the sign
+  of the lag and not the misfit.
 
 Related work, not checked against the original papers: Wang et al. (2024)
 use a softmax of $c(\tau)$ as weights of a similar centroid, and Marquering
 et al. (1999) treat cross-correlation traveltimes at finite frequency.
 Neither is implemented here.
 
+## Behaviour of the two picks
+
+Measured on a Ricker wavelet of 8 Hz sampled at 4 ms (400 samples), true lag
+$-10$ samples:
+
+| Case | `pick="peak"` | `pick="soft"`, `power=2` |
+|---|---|---|
+| White noise on both traces, std 0.2 of the peak, mean ± std over 20 draws | $-9.9 \pm 0.9$ | $-7.6 \pm 5.1$ |
+| Two events with lags $-10$ and $-30$ samples, all lags | $-180$ (cross term between the events) | $-20.1$ |
+| Same, `max_lag=50` | $-9.5$ (the stronger event) | $-19.7$ |
+
+With noise std 0.5 of the peak the peak pick locks onto noise in some draws
+(lags of tens of samples).  Use `mask` to isolate one arrival and `max_lag`
+to exclude cross terms.
+
 ## When to use
 
 * Cycle-skipped data in which the kinematic information is in the position of
-  the correlation peak.
+  the correlation peak, one windowed arrival per trace.
 * Building starting models for subsequent waveform inversion.
 
 ## API
 
 ```python
 from sweepx.loss import CrossCorrelationTraveltimeLoss
+# Luo & Schuster (1991): peak pick, lags limited to +-0.2 s at dt = 1 ms
+loss = CrossCorrelationTraveltimeLoss(dt=1e-3, max_lag=200)(syn, obs)
+# centroid of the correlation
 loss = CrossCorrelationTraveltimeLoss(
-    dt=1e-3, power=4.0, sigma=200.0,
+    dt=1e-3, pick="soft", power=4.0, sigma=200.0,
 )(syn, obs)
 ```
 
 ## Tests
 
-`tests/loss/test_traveltime.py` checks:
+`tests/loss/test_paper_eqs_corr.py` compares with the paper:
 
-* perfect match → 0,
-* recovery of a known integer-sample Ricker shift to within ~0.5 dt
-  (`power=8`, `sigma=200`),
-* monotone growth with shift magnitude,
-* finite & non-zero gradients,
-* `module == functional` alias,
-* parameter validation.
+* eqs 2 and 4 evaluated by hand, with and without the lag window,
+* the gradient against eq. 7b written with the finite differences above
+  (round-off agreement) and with the analytic derivative of a Ricker wavelet
+  (agreement to $10^{-3}$ of the peak at 5 Hz, 2 ms),
+* the soft pick against its formula.
+
+`tests/loss/test_traveltime.py` checks zero for identical data, recovery of
+integer and fractional shifts, a finite-difference directional derivative on
+band-limited data for both picks, the behaviour with noise and with two
+events, the end points of the lag window, dead traces and the validation of
+the options.
 
 ## References
 

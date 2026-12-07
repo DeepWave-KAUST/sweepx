@@ -106,7 +106,7 @@ def run() -> dict:
     ax = axes[1, 1]
     half_T = 1.0 / (2.0 * fc)
     tau_grid = np.linspace(-4 * half_T, 4 * half_T, 81)
-    awi_vals = scan_shift(AWILoss(dt=dt, epsilon=epsilon, reduction="sum"),
+    awi_vals = scan_shift(AWILoss(direction="syn", solver="spectral", dt=dt, epsilon=epsilon, reduction="sum"),
                           syn_np, dt, tau_grid)
     l2_vals  = scan_shift(L2Loss(reduction="sum"), syn_np, dt, tau_grid)
     # normalise each for shape
@@ -135,7 +135,7 @@ def run() -> dict:
         "fig": os.path.basename(out),
         "expected_wiener_peak_ms": tau0 * 1e3,
         "measured_wiener_peak_ms": measured_peak_lag,
-        "awi_loss_at_tau0":  float(AWILoss(dt=dt, reduction="sum")(syn, obs).detach()),
+        "awi_loss_at_tau0":  float(AWILoss(direction="syn", solver="spectral", dt=dt, reduction="sum")(syn, obs).detach()),
     }
 
 

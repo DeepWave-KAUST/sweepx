@@ -107,11 +107,11 @@ def run() -> dict:
     tau_grid = np.linspace(-4 * half_T, 4 * half_T, 81)
     for label, loss_fn, color in [
         ("order=2, positive='square'",
-         OTMFLoss(dt=dt, epsilon=epsilon, positive="square", order=2, reduction="sum"), "C0"),
+         OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=epsilon, positive="square", order=2, reduction="sum"), "C0"),
         ("order=1, positive='square'",
-         OTMFLoss(dt=dt, epsilon=epsilon, positive="square", order=1, reduction="sum"), "C3"),
+         OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=epsilon, positive="square", order=1, reduction="sum"), "C3"),
         ("order=2, positive='abs'",
-         OTMFLoss(dt=dt, epsilon=epsilon, positive="abs", order=2, reduction="sum"), "C1"),
+         OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=epsilon, positive="abs", order=2, reduction="sum"), "C1"),
     ]:
         vals = scan_shift(loss_fn, syn_np, dt, tau_grid)
         v = (vals - vals.min()) / (vals.max() - vals.min() + 1e-30)

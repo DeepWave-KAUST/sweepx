@@ -12,8 +12,8 @@ Invariants checked for each loss, on a tiny single trace:
 2. **backward** produces a finite gradient with non-zero norm
    (the misfit actually depends on ``syn``);
 3. **identical inputs** give a near-zero, non-negative misfit
-   (catches e.g. the raw soft-DTW negativity bug; AWI/OTMF/Deconvolution
-   carry an O(epsilon) Tikhonov residual, still well under the bound).
+   (catches e.g. the raw soft-DTW negativity bug; AWI/Deconvolution
+   carry a small residual from the stabiliser, still well under the bound).
 """
 from __future__ import annotations
 
@@ -40,7 +40,8 @@ from sweepx.loss import (
     JensenShannonLoss,
     L1Loss,
     L2Loss,
-    LaplaceL2Loss,
+    DampedL2Loss,
+    LaplaceLogLoss,
     LocalSimilarityLoss,
     MultiscaleSSIMLoss,
     LogarithmicShinMinLoss,
@@ -95,7 +96,8 @@ def _make_losses():
         ("FrequencyAmplitude", FrequencyAmplitudeLoss()),
         ("FrequencyPhase", FrequencyPhaseLoss()),
         ("LogarithmicShinMin", LogarithmicShinMinLoss()),
-        ("LaplaceL2", LaplaceL2Loss(s=5.0, dt=1e-3)),
+        ("DampedL2", DampedL2Loss(s=5.0, dt=1e-3)),
+        ("LaplaceLog", LaplaceLogLoss(dt=1e-3)),
         ("AWI", AWILoss(dt=1e-3)),
         ("Deconvolution", DeconvolutionLoss(dt=1e-3)),
         ("OTMF_2", OTMFLoss(dt=1e-3, order=2)),
@@ -153,8 +155,8 @@ def test_backward_finite_nonzero_grad(loss):
 def test_identical_inputs_near_zero(loss):
     """loss(x, x) must be finite, non-negative, and small.
 
-    Exactly zero for most losses; AWI/OTMF/Deconvolution leave an
-    O(epsilon) Tikhonov residual (~1e-4 with the default epsilon), still
+    Exactly zero for most losses; AWI/Deconvolution leave a small
+    residual from the stabiliser (below 1e-3 with the defaults), still
     far below the 0.1 bound. This is the invariant that the raw soft-DTW
     (which returned -1.70 at x==x) violated.
     """

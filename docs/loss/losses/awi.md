@@ -1,93 +1,124 @@
 # Adaptive Waveform Inversion (AWI)
 
-`AWILoss` computes, for each trace, the matching filter that turns the
-synthetic into the observed trace and penalises its energy away from zero lag
-(Warner & Guasch 2016, forward AWI).
+`AWILoss` computes, for each trace, the least-squares matching filter between
+the observed and the synthetic trace and penalises its energy away from zero
+lag (Warner & Guasch 2016; Guasch et al. 2019). The default is reverse AWI
+with a time-domain filter.
 
 ## Definition
 
 | Quantity | Formula | Paper |
 |---|---|---|
-| Matching filter (least squares) | $w = \arg\min_w \tfrac12\lVert Pw - d\rVert^2$ | Warner & Guasch 2016, eq. 2 |
-| Its solution | $w = (P^TP)^{-1}P^Td$ | eq. 3 |
-| Objective (forward AWI) | $f = \dfrac12\,\dfrac{\lVert Tw\rVert^2}{\lVert w\rVert^2}$ | eq. 4 |
-| Reverse filter and objective (not used here) | $v = (D^TD)^{-1}D^Tp$, $f = \dfrac12\,\dfrac{\lVert Tv\rVert^2}{\lVert v\rVert^2}$ | eqs. 5–6 |
-| Stabilised reverse filter (not used here) | $w = (D^TD + \mu I)^{-1}D^Tp$ | Guasch et al. 2019, eq. 2 |
+| Forward filter (least squares) | $w = \arg\min_w \tfrac12\lVert Pw - d\rVert^2$, $w = (P^TP)^{-1}P^Td$ | Warner & Guasch 2016, eqs. 2–3 |
+| Forward objective | $f = \dfrac12\,\dfrac{\lVert Tw\rVert^2}{\lVert w\rVert^2}$ | eq. 4 |
+| Reverse filter | $v = (D^TD)^{-1}D^Tp$ | eq. 5 |
+| Reverse objective | $f = \dfrac12\,\dfrac{\lVert Tv\rVert^2}{\lVert v\rVert^2}$ | eq. 6 |
+| Stabilised reverse filter | $w = (D^TD + \mu I)^{-1}D^Tp$, $\mu$ = 1 % of the zero-lag autocorrelation | Guasch et al. 2019, eq. 2 |
+| Weight | $T = \lvert\tau\rvert$ ("simplest usable form", minimise) or a Gaussian centred at zero lag, $\sigma$ = 5 % of the maximum lag (maximise) | text after eq. 4; Appendix C; Guasch et al. 2019, text after eq. 3 |
 
-$p$ is the predicted trace, $d$ the observed trace, $P$ and $D$ their
-convolution matrices and $T$ a diagonal weight that grows with the magnitude
-of the lag.
+$p$ is the predicted trace, $d$ the observed trace, $P$ and $D$ the Toeplitz
+matrices that convolve with them.
 
-The code evaluates
+With the defaults the code evaluates eqs. 5–6 in the stabilised form of
+Guasch et al. (2019):
 
 $$
-W(\omega) = \frac{\overline{S(\omega)}\,O(\omega)}
-                 {|S(\omega)|^2 + \epsilon\,\max_\omega |S(\omega)|^2},
+(R_{dd} + \mu\,r_{dd}(0)\,I)\,v = c_{dp},
 \qquad
-J = \frac12\,\frac{\sum_\tau \tau^2\,w(\tau)^2}{\sum_\tau w(\tau)^2},
-\qquad w = \mathcal F^{-1}W ,
+J = \frac12\,\frac{\sum_l \tau_l^2\,v_l^2}{\sum_l v_l^2},
+\qquad \tau_l = l\,\Delta t,\; l=-L,\dots,L ,
 $$
 
-with $S$, $O$ the spectra of the synthetic and observed traces zero-padded to
-`2 * nt` samples and $\tau$ the lag in seconds. $J$ is eq. 4 with
-$T(\tau)=\tau$.
+with $r_{dd}(k)=\sum_t d_t d_{t+k}$, $(R_{dd})_{ij}=r_{dd}(i-j)$,
+$c_{dp}(l)=\sum_t d_t p_{t+l}$, $L = nt-1$ and $\mu = 0.01$.
+
+## Options
+
+| Argument | Effect |
+|---|---|
+| `direction="syn"` | forward AWI, eqs. 3–4: $(R_{pp} + \mu\,r_{pp}(0) I)\,w = c_{pd}$ |
+| `weight="gaussian"`, `sigma` | $T^2 = 1 - e^{-\tau^2/\sigma^2}$, i.e. $J = \tfrac12 - f_G$ with $f_G$ the Gaussian-weighted functional that the papers maximise; `sigma` defaults to 5 % of the maximum lag |
+| `mu` | stabiliser relative to the energy of the trace that is divided by (default 0.01) |
+| `max_lag` | filter restricted to $\lvert\tau\rvert \le$ `max_lag` seconds |
+| `solver="spectral"`, `epsilon` | circular spectral division on traces padded to `2 * nt` samples, $\overline{A}B/(\lvert A\rvert^2+\epsilon\max\lvert A\rvert^2)$, default `epsilon=1e-4`; `AWILoss(direction="syn", solver="spectral")` is forward AWI with that filter |
+| `cg_tol`, `cg_max_iter` | tolerance and iteration limit of the solve |
+
+Arguments that have no effect in the chosen mode raise `ValueError`
+(`epsilon` with `solver="lsq"`; `mu`, `max_lag`, `cg_tol`, `cg_max_iter` with
+`solver="spectral"`; `sigma` with `weight="linear"`).
 
 ## Differences from the paper
 
-* The filter comes from a circular spectral division on traces padded to
-  `2 * nt` samples, not from the time-domain Toeplitz system of eq. 3. The
-  paper gives no frequency-domain formula. The filter has `2 * nt`
-  coefficients at lags `-nt, ..., nt - 1` samples. The two solutions are not
-  identical.
-* The filter maps the synthetic onto the observed trace (forward AWI,
-  eqs. 3–4). The examples of Warner & Guasch (2016, Appendix C) and
-  Guasch et al. (2019, eqs. 2–3) use the reverse filter (eqs. 5–6). The
-  reverse form is `DeconvolutionLoss(direction="obs", normalize=True)`.
-* The stabiliser is `epsilon` times the peak of $|S|^2$ of each trace, with
-  default `epsilon=1e-4`; it depends on the synthetic and is differentiated.
-  The paper adds a small positive number to the diagonal of $P^TP$ (text
-  after eq. 3); Guasch et al. (2019) use 1 % of the zero-lag autocorrelation
-  and the examples of Warner & Guasch (2016, Appendix C) use "10 % noise
-  stabilization".
-* $T(\tau)=\tau$ in seconds over all `2 * nt` lags. There is no maximum lag
-  and no Gaussian weight (the paper's examples use a Gaussian with a standard
-  deviation of 5 % of the maximum lag and maximise the functional).
-* Eq. 4 is written for one trace. `reduction="mean"` (default) averages the
+* Default form: reverse AWI (eqs. 5–6), which the examples of Warner & Guasch
+  (2016, Appendix C) and the definition of Guasch et al. (2019) use. The
+  theory section of Warner & Guasch (2016) also defines forward AWI
+  (eqs. 3–4): `direction="syn"`.
+* Default weight: $T=\lvert\tau\rvert$ in seconds, minimised. The examples of
+  both papers use the Gaussian weight and maximise; `weight="gaussian"`
+  returns $\tfrac12 - f_G$.
+* Stabiliser: relative to the zero-lag autocorrelation, default 0.01 (Guasch
+  et al. 2019). Warner & Guasch (2016, Appendix C) state "10 % noise
+  stabilization" without a formula; `mu=0.1` is the closest setting. With
+  `direction="syn"` the stabiliser depends on the synthetic and is
+  differentiated. A trace of zeros gets the diagonal `1e-30`.
+* Convolution matrix: the papers do not state the number of rows of $P$ and
+  $D$. The convolution is not truncated here, so $D^TD$ is the Toeplitz
+  autocorrelation matrix.
+* Filter length: `2 L + 1` coefficients, $L = nt-1$. `max_lag` shortens the
+  filter itself; the papers do not say whether their maximum lag limits the
+  filter or only the weight.
+* Solution method: conjugate gradients with a circulant preconditioner to a
+  relative residual of `1e-12` (double) or `1e-5` (single precision). The
+  gradient comes from one more solve of the same system; second derivatives
+  through the solve are not available.
+* Eq. 6 is written for one trace. `reduction="mean"` (default) averages the
   per-trace values.
+* The denominator is clamped at `1e-30`; a synthetic trace of zeros gives the
+  value 0 and a zero gradient.
 * `mask` is applied as a mute to both traces before the filter is computed;
   traces that are masked everywhere are left out.
-* Identical traces give a small positive value, not zero, because of the
-  stabiliser and the finite bandwidth.
+
+## Identical traces
+
+For $p = d$ the filter is $(R_{dd} + \mu r_{dd}(0) I)^{-1} r_{dd}$: a
+band-limited spike of finite width, not a single coefficient, so $J>0$
+(half the second moment of the squared spike). Warner & Guasch (2016,
+"Pathological cases") describe the same filter. The value is small compared
+with that of a shift of a fraction of the dominant period: for a 10 Hz Ricker
+it is 1 % of the value at a shift of 0.3 s.
 
 ## Behaviour for a time shift
 
-For a pure time shift $\Delta t$ the filter is a band-limited impulse at lag
-$\Delta t$, so $J \approx \tfrac12(\Delta t)^2$ plus the small value obtained
-for identical traces. $J$ grows monotonically with the shift over a range
-where the L2 misfit oscillates
-(`test_awi_monotone_across_l2_cycle_skipping`). $J$ does not change when
-either trace is multiplied by a positive constant.
+For a pure time shift $\Delta t$ the filter is the band-limited spike at lag
+$\Delta t$, so with the linear weight
+$J \approx \tfrac12(\Delta t)^2 + J(\text{identical})$: one minimum at zero
+shift and convex over the whole range tested ($\pm 0.3$ s, 10 Hz Ricker). With
+the Gaussian weight $J$ rises to $\tfrac12$ within about $2\sigma$ and is
+flat beyond; it is convex only for $\lvert\Delta t\rvert \lesssim 0.7\sigma$.
+$J$ does not change when either trace is multiplied by a positive constant.
 
 ## API
 
 ```python
 from sweepx.loss import AWILoss
-AWILoss(dt=1e-3, epsilon=1e-4)(syn, obs)
+AWILoss(dt=1e-3)(syn, obs)                                  # reverse AWI, eqs. 5-6
+AWILoss(dt=1e-3, direction="syn")(syn, obs)                 # forward AWI, eqs. 3-4
+AWILoss(dt=1e-3, weight="gaussian", mu=0.1)(syn, obs)       # Appendix C settings
+AWILoss(dt=1e-3, direction="syn", solver="spectral")(syn, obs)  # spectral division
 ```
 
-A smaller `epsilon` gives a sharper filter on noise-free data; a larger one
-damps the frequencies where the synthetic spectrum is weak.
+The time-domain solve costs about 10–20 times the spectral division
+(CPU, 200 traces of 500–2000 samples).
 
 ## Tests
 
-`tests/loss/test_awi.py` checks:
-
-* invariance under positive amplitude scaling of either input,
-* monotone growth with small time shifts,
-* monotone growth over a shift range where L2 is not monotone,
-* finite gradients through the spectral division,
-* parameter validation,
-* the functional alias `awi_loss`.
+`tests/loss/test_paper_eqs_mf.py` compares with dense least-squares solutions
+of eqs. 3–6 (default, `direction="syn"`, Gaussian weight, `max_lag`, identical
+traces, both spectral forms). `tests/loss/test_awi.py` checks amplitude
+invariance, monotone growth with shift, the quadratic growth of the default,
+the saturation of the Gaussian weight, finite-difference gradients of every
+option, masks and dead traces, single precision, the convergence warning and
+parameter validation.
 
 ## References
 
@@ -97,7 +128,3 @@ damps the frequencies where the synthetic spectrum is weak.
 * Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform
   inversion: Practice.* **Geophysics** 84 (3), R447-R461.
   doi:[10.1190/geo2018-0377.1](https://doi.org/10.1190/geo2018-0377.1)
-* Warner, M. & Guasch, L. (2014). *Adaptive waveform inversion: Theory.*
-  SEG Tech. Progr. Expanded Abstracts, pp. 1089-1093.
-  doi:[10.1190/segam2014-0371.1](https://doi.org/10.1190/segam2014-0371.1)
-  (not checked against this abstract)

@@ -28,7 +28,8 @@ POINTWISE = {
     "L1Loss", "L2Loss", "HuberLoss", "PseudoHuberLoss", "HybridL1L2Loss",
     "StudentTLoss", "CauchyLoss", "GemanMcClureLoss", "TukeyLoss",
     "EnvelopeLoss", "InstantaneousPhaseLoss", "EnvelopePhaseLoss",
-    "ExponentiatedPhaseLoss", "LaplaceL2Loss", "TraceNormalizedL2Loss",
+    "ExponentiatedPhaseLoss", "LaplaceL2Loss", "DampedL2Loss",
+    "TraceNormalizedL2Loss",
     "GlobalCorrelationLoss",
 }
 
@@ -52,6 +53,12 @@ def _make(name: str, **kw):
         kw.setdefault("dt", DT)
     if "n_fft" in sig.parameters:
         kw.setdefault("n_fft", 32)   # default window is longer than NT
+    if name == "DampedL2Loss":
+        kw.setdefault("s", 5.0)      # no default damping rate
+    if name == "LaplaceLogLoss":
+        # The record is short and cuts the wavelets, which flips the sign of
+        # some Laplace transforms; the default raises for such pairs.
+        kw.setdefault("opposite_sign", "exclude")
     return cls(**kw)
 
 

@@ -2,8 +2,9 @@
 
 Four misfits act on the temporal Fourier transform
 $D(\omega_k) = \sum_t d(t)\,e^{-i\omega_k t}$ of each trace (unnormalised
-one-sided FFT, `torch.fft.rfft`), and one acts on exponentially damped
-traces in the time domain.  The four spectral misfits accept an inclusive
+one-sided FFT, `torch.fft.rfft`).  `LaplaceLogLoss` acts on the Laplace
+transform of each trace, and `DampedL2Loss` on exponentially damped traces
+in the time domain.  The four spectral misfits accept an inclusive
 band of FFT indices `freq_band=(k0, k1)`, which can be used for multi-scale
 FWI (Bunks et al. 1995).
 
@@ -21,20 +22,21 @@ and $\delta\theta = \arg D_\mathrm{s} - \arg D_\mathrm{o}$.
 | `FrequencyAmplitudeLoss` | Amplitude difference | $\tfrac12\sum_{\omega\in\Omega}(\lvert D_\mathrm{s}\rvert-\lvert D_\mathrm{o}\rvert)^2$ | Not checked against the original paper |
 | `LogarithmicShinMinLoss` | Logarithmic residual | $\ln(\tilde u/\tilde d) = \ln(g_sA^m/A^f) + i[\theta^m+\theta_s-\theta^f+2\pi(n_m+n_s-n_f)]$ | Shin & Min 2006, eq. 9 |
 | | Objective, one frequency | $E = \tfrac12\{[\ln(g_sA^m/A^f)]^2 + [\theta^m+\theta_s-\theta^f]^2\}$ | Shin & Min 2006, eq. 10 |
-| `LaplaceL2Loss` | Damped L2 (what the class computes) | $\tfrac12\sum_t\bigl(e^{-st}(d_\mathrm{s}-d_\mathrm{o})\bigr)^2$ | not in Shin & Cha 2008 |
-| | Laplace-domain wavefield | $\tilde u(s)=\int_0^\infty u(t)\,e^{-st}\,dt$ | Shin & Cha 2008, eq. 1 |
-| | Laplace-domain residual | $\delta r_{ij} = \ln(\tilde u_{ij}/\tilde d_{ij})$ | Shin & Cha 2008, eq. 8 |
-| | Laplace-domain objective | $E=\sum_i\sum_j\delta r_{ij}^2$ | Shin & Cha 2008, eq. 9 |
+| `LaplaceLogLoss` | Laplace-domain wavefield | $\tilde u(s)=\int_0^\infty u(t)\,e^{-st}\,dt$ | Shin & Cha 2008, eq. 1 |
+| | Residual | $\delta r_{ij} = \ln\tilde u_{ij}-\ln\tilde d_{ij} = \ln(\tilde u_{ij}/\tilde d_{ij})$ | Shin & Cha 2008, eq. 8 |
+| | Objective, one damping constant | $E=\sum_i\sum_j\delta r_{ij}^2$ | Shin & Cha 2008, eq. 9 |
+| | Wavefield, complex $s=\sigma+i\omega$ | $\tilde u(s)=\int_0^\infty u(t)\,e^{-i\omega t}e^{-\sigma t}\,dt$ | Shin & Cha 2009, eq. 1 |
+| | Complex residual | $\delta r = \ln(\tilde u/\tilde d)$ | Shin & Cha 2009, eq. 9 |
+| | Objective | $E=\sum\delta r\,\delta r^*$ | Shin & Cha 2009, eq. 10 |
+| `DampedL2Loss` | Damped L2 | $\tfrac12\sum_t\bigl(e^{-st}(d_\mathrm{s}-d_\mathrm{o})\bigr)^2$ | Not checked against the original paper |
 
-The last three rows are given for comparison; `LaplaceL2Loss` does not
-evaluate them.
+`LaplaceL2Loss` is a deprecated alias of `DampedL2Loss`; creating it emits
+a `DeprecationWarning`.
 
 Related equations: the amplitude-only and phase-only residuals of the
 logarithmic objective are Shin & Min (2006), eqs. 23 and 24.  The
 conventional phase objective of Bednar et al. (2007) is
-$E=\tfrac12\sum_j\{2A_j^2-2A_j^2\cos\delta\theta_j\}$ (eq. 6).  The
-Laplace–Fourier objective is $E=\sum\delta r\,\delta r^*$ with complex $s$
-(Shin & Cha 2009, eqs. 1, 9, 10).
+$E=\tfrac12\sum_j\{2A_j^2-2A_j^2\cos\delta\theta_j\}$ (eq. 6).
 
 ## Differences from the paper
 
@@ -100,7 +102,36 @@ Common to the four spectral classes:
 * The phase of an exactly zero spectral value is set to 0 with zero
   gradient.
 
-`LaplaceL2Loss`
+`LaplaceLogLoss`
+
+* Eq. 1 is evaluated from the recorded samples $t_n = n\,\mathrm{dt}$ with
+  the trapezoidal rule (the paper: "a numerical integration scheme such as
+  a trapezoidal integration technique"), or with
+  `quadrature="rectangle"` as $\mathrm{dt}\sum_n u(t_n)e^{-st_n}$.  The
+  integral stops at the end of the record.  In the paper only the observed
+  data are transformed numerically; the modelled wavefield comes from a
+  Laplace-domain solver.
+* Sign.  The paper does not discuss the sign of $\tilde u$.  The residual is
+  evaluated as $\ln\lvert\tilde u\rvert-\ln\lvert\tilde d\rvert$ when
+  $\tilde u$ and $\tilde d$ have the same sign.  A pair with opposite signs
+  has no real logarithm: it raises `ValueError` by default and is left out
+  with `opposite_sign="exclude"`.
+* Small values.  The paper includes a wavefield only when it is greater than
+  a tolerance ($10^{-35}$ single, $10^{-70}$ double precision).  Here a pair
+  is used when $\lvert\tilde u\rvert$ and $\lvert\tilde d\rvert$ both exceed
+  `tolerance` (same defaults); otherwise it has zero value and zero
+  gradient.  Nothing is clamped.
+* `s` defaults to 2, 3, ..., 20 s$^{-1}$, the 19 constants of the salt-model
+  example (Shin & Cha 2008); `dt` has no default.
+* Eq. 9 is for one damping constant; the sum over `s` is added.
+* For complex `s` the phase difference is wrapped to $(-\pi,\pi]$ (principal
+  logarithm); Shin & Cha (2009) do not state the branch.
+* No source-wavelet estimation.
+* `reduction="mean"` divides by (traces) × (damping constants), counting
+  excluded pairs; `reduction="none"` returns `(ns, len(s), nr, nc)`.
+* `mask` is a mute applied before the transform.
+
+`DampedL2Loss`
 
 * Not the objective of Shin & Cha (2008).  No time integration: the damped
   residual is squared sample by sample, whereas eq. 1 integrates over time
@@ -109,12 +140,9 @@ Common to the four spectral classes:
   logarithmic ratio.
 * The damping enters the misfit as $e^{-2st}$.
 * A factor 1/2 is included; eq. 9 has none.
-* Defaults `s=1.0`, `dt=1.0`.  With `dt=1.0` the time axis is the sample
-  index, so sample $n$ has weight $e^{-2sn}$; pass the sampling interval in
-  seconds.  Shin & Cha (2008) report 2 as the lowest usable damping constant
-  and use 2 to 20 in their salt-model example.
-* `s` is real.  The Laplace–Fourier objective of Shin & Cha (2009) is not
-  implemented.
+* `s` and `dt` have no defaults.  The alias `LaplaceL2Loss` keeps `s=1.0`,
+  `dt=1.0`; with `dt=1.0` the time axis is the sample index, so sample $n$
+  has weight $e^{-2sn}$ and only the first few samples count.
 * The misfit is sample-wise, so `mask` excludes samples from the sum and
   from the mean (no mute).
 
@@ -124,14 +152,32 @@ Common to the four spectral classes:
   so `FrequencyAmplitudeLoss` is insensitive to pure traveltime errors.
 * `FrequencyPhaseLoss` and the phase term of `LogarithmicShinMinLoss` jump
   where $\delta\theta$ crosses $\pm\pi$.
-* A larger `s` in `LaplaceL2Loss` gives more weight to early arrivals.
+* A larger `s` in `DampedL2Loss` and `LaplaceLogLoss` gives more weight to
+  early arrivals.
+* `LaplaceLogLoss`, real `s`: a delay $\tau$ and a gain $a$ of the whole
+  trace give $\ln(\tilde u/\tilde d)=\ln a - s\tau$, so the value is
+  $(\ln a - s\tau)^2$ per damping constant: quadratic in the shift with no
+  side minima, and unchanged when both data sets are scaled.
+* Sign of $\tilde u$.  For $u=g*w$, $\tilde u(s)=\tilde g(s)\tilde w(s)$.
+  The Laplace-domain acoustic Green's function is positive, so every trace
+  has the sign of $\tilde w(s)$.  A Ricker wavelet has $\tilde w(s)<0$ for
+  all $s>0$: the transformed traces are negative and the ratio is positive.
+  Opposite signs appear when a wavelet is cut by the start or the end of
+  the record, when the two data sets have different polarity, or with noise
+  before the first arrival.
+* Conditioning.  For a Ricker wavelet of peak frequency $f$,
+  $\lvert\tilde u\rvert/\int\lvert u\rvert e^{-st}dt\approx
+  s^2/(2\pi^2f^2)$ for small $s$ (0.004 at $s=2$, $f=7$ Hz): the transform
+  is a small difference of large lobes, and noise before the first arrival
+  is amplified.  Shin & Cha (2008) mute the field data before the first
+  arrival; use `mask` for that.
 
 ## API
 
 ```python
 from sweepx.loss import (
     FrequencyDomainL2Loss, FrequencyPhaseLoss, FrequencyAmplitudeLoss,
-    LogarithmicShinMinLoss, LaplaceL2Loss,
+    LogarithmicShinMinLoss, LaplaceLogLoss, DampedL2Loss,
 )
 
 FrequencyDomainL2Loss(freq_band=(5, 30))(syn, obs)
@@ -139,7 +185,10 @@ FrequencyPhaseLoss()(syn, obs)                        # Bednar et al. 2007, eq. 
 FrequencyPhaseLoss(amplitude_weight=True)(syn, obs)   # weighted by |D_o| / max|D_o|
 FrequencyAmplitudeLoss()(syn, obs)
 LogarithmicShinMinLoss()(syn, obs)
-LaplaceL2Loss(s=2.0, dt=1e-3)(syn, obs)
+LaplaceLogLoss(dt=1e-3)(syn, obs)                     # Shin & Cha 2008, s = 2..20
+LaplaceLogLoss([4.0, 8.0, 16.0], dt=1e-3)(syn, obs)
+LaplaceLogLoss([3 + 12.6j], dt=1e-3)(syn, obs)        # Shin & Cha 2009, sigma + i omega
+DampedL2Loss(s=2.0, dt=1e-3)(syn, obs)                # time-domain damped L2
 ```
 
 ## Tests
@@ -149,13 +198,23 @@ LaplaceL2Loss(s=2.0, dt=1e-3)(syn, obs)
 * `FrequencyDomainL2Loss` matches the explicit `0.5 * sum |rfft(s)-rfft(o)|^2`,
 * band restriction $\Omega \subsetneq$ all-frequencies gives a strictly
   smaller misfit,
-* all five loss classes give 0 for identical inputs,
+* all loss classes give 0 for identical inputs,
 * `LogarithmicShinMinLoss` equals `(log_amp)^2 + (wrap dphi)^2` numerically,
 * `FrequencyAmplitudeLoss` is essentially invariant to a small time shift,
 * the amplitude-weighted phase misfit does not decrease with shift magnitude,
-* `LaplaceL2Loss` reproduces the explicit damped-L2 formula,
-* gradients flow through all five misfits,
+* `DampedL2Loss` reproduces the explicit damped-L2 formula and
+  `LaplaceL2Loss` warns and gives the same value,
+* `LaplaceLogLoss` gives $(\ln a - s\tau)^2$ for a delayed and scaled
+  trace, does not change under a common scaling, raises (or excludes) pairs
+  of opposite sign, leaves out pairs below the tolerance and has a finite
+  float32 gradient under strong damping,
+* gradients flow through all misfits,
 * invalid arguments raise.
+
+`tests/loss/test_paper_eqs_freq.py` evaluates Shin & Cha (2008), eqs. 1, 8,
+9 (value, per-pair values and gradient, both quadrature rules) and Shin &
+Cha (2009), eqs. 1, 9, 10 by hand in numpy and compares with
+`LaplaceLogLoss`.
 
 `tests/loss/test_match_papers.py` checks that the default
 `FrequencyPhaseLoss` equals eq. 17 of Bednar et al. (2007) evaluated by hand.

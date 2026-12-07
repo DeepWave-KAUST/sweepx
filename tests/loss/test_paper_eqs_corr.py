@@ -188,7 +188,7 @@ def _luo_schuster_xcorr(cal, obs):
     return lags, f / np.max(np.abs(obs))
 
 
-def test_traveltime_single_event_is_luo_schuster_eq2_eq4():
+def test_traveltime_default_is_luo_schuster_eq2_eq4():
     """Luo & Schuster (1991), eqs 2 and 4: S = 1/2 sum (dtau)^2, dtau = argmax f."""
     shifts = (5, -3, 9)           # observed minus synthetic arrival, in samples
     t0 = (0.24, 0.26, 0.22)
@@ -201,11 +201,13 @@ def test_traveltime_single_event_is_luo_schuster_eq2_eq4():
         picked.append(lags[np.argmax(f)])
         s_misfit += 0.5 * dtau ** 2                          # eq. 4
     assert tuple(picked) == shifts
-    # The centroid equals the argmax for one event shifted in time; the
-    # wavelet tails that leave the record are below round-off here.
+    # Integer shifts of one event: the correlation is symmetric about its
+    # maximum, the parabolic correction is zero to round-off and the
+    # centroid of the soft pick equals the argmax (the wavelet tails that
+    # leave the record are below round-off here).
     # dt=DT gives seconds; the paper sums over traces: reduction="sum".
-    for power in (2.0, 4.0):
-        got = CrossCorrelationTraveltimeLoss(dt=DT, power=power, reduction="sum")(
+    for kw in ({}, {"pick": "soft"}, {"pick": "soft", "power": 4.0}):
+        got = CrossCorrelationTraveltimeLoss(dt=DT, reduction="sum", **kw)(
             _t(syn), _t(obs)).item()
         np.testing.assert_allclose(got, s_misfit, rtol=1e-10)
     # van Leeuwen & Mulder (2010), eq. 9: phi_max = (dt)^2, no factor 1/2.
@@ -213,23 +215,117 @@ def test_traveltime_single_event_is_luo_schuster_eq2_eq4():
     np.testing.assert_allclose(2.0 * got, phi_max, rtol=1e-10)
 
 
-def test_traveltime_centroid_uses_luo_schuster_crosscorrelation():
+def _luo_schuster_pick(cal, obs, dt):
+    """Luo & Schuster (1991), eq. 2 on the sample grid plus a 3-point parabola.
+
+    Returns the integer lag k0, the fraction delta and dtau = (k0 + delta) dt.
+    """
+    lags, f = _luo_schuster_xcorr(cal, obs)
+    i = int(np.argmax(f))
+    delta = 0.5 * (f[i - 1] - f[i + 1]) / (f[i - 1] - 2.0 * f[i] + f[i + 1])
+    return int(lags[i]), delta, (lags[i] + delta) * dt
+
+
+def test_traveltime_gradient_is_luo_schuster_eq7b():
+    """Luo & Schuster (1991), eqs 3, 7b: d(dtau)/d(cal) = obs_dot(t + dtau) / E.
+
+    The adjoint source of S (eq. 4) is dtau obs_dot(t + dtau) / E with
+    E = -int obs_ddot(t + dtau) cal(t) dt; the time derivatives are the
+    finite differences stated in the docstring, so the comparison is exact.
+    """
+    syn, obs = _pair()
+    x = _t(syn).requires_grad_(True)
+    loss = CrossCorrelationTraveltimeLoss(dt=DT, reduction="sum")(x, _t(obs))
+    (grad,) = torch.autograd.grad(loss, x)
+    grad = grad[0, :, :, 0].numpy()
+    want_s = 0.0
+    for j, (c, d) in enumerate(zip(_traces(syn), _traces(obs))):
+        k0, delta, dtau = _luo_schuster_pick(c, d, DT)
+        assert abs(delta) <= 0.5 and delta != 0.0
+        pad = np.concatenate([np.zeros(NT + 1), d, np.zeros(NT + 1)])
+        at = lambda m: pad[np.arange(NT) + k0 + m + NT + 1]   # obs(t + k0 + m)
+        d1 = (at(1) - at(-1)) / (2.0 * DT)                    # obs_dot at lag k0
+        d2 = (at(1) - 2.0 * at(0) + at(-1)) / DT ** 2         # obs_ddot at lag k0
+        obs_dot = d1 + delta * DT * d2                        # obs_dot(t + dtau)
+        e = -np.sum(d2 * c) * DT                              # E of eq. 7b
+        ddtau_dcal = obs_dot / e * DT                         # eq. 7b, per sample
+        np.testing.assert_allclose(grad[:, j], dtau * ddtau_dcal,
+                                   rtol=1e-9, atol=1e-12 * np.abs(grad[:, j]).max())
+        want_s += 0.5 * dtau ** 2
+    np.testing.assert_allclose(loss.item(), want_s, rtol=1e-12)
+
+
+def test_traveltime_gradient_is_luo_schuster_eq7b_analytic_derivative():
+    """Eq. 7b with the analytic time derivative of the observed wavelet.
+
+    E is written in its second form, int obs_dot(t + dtau) cal_dot(t) dt.
+    The parabola and the finite differences of the loss have errors of
+    order (f dt)^2: 5 Hz at 2 ms agrees to 1e-3 of the peak.
+    """
+    nt, dt, f, t0, shift = 600, 0.002, 5.0, 0.5, 7.3 * 0.002
+    t = np.arange(nt) * dt
+
+    def ricker_dot(tc):
+        u = math.pi * f * (t - tc)
+        return math.pi * f * (-6.0 * u + 4.0 * u ** 3) * np.exp(-u ** 2)
+
+    obs = _ricker(t0 + shift, f, nt, dt)                      # lag = +shift
+    cal = 1.4 * _ricker(t0, f, nt, dt)
+    x = torch.tensor(cal)[None, :, None, None].requires_grad_(True)
+    loss = CrossCorrelationTraveltimeLoss(dt=dt, reduction="sum")(
+        x, torch.tensor(obs)[None, :, None, None])
+    (grad,) = torch.autograd.grad(loss, x)
+    grad = grad.reshape(-1).numpy()
+    np.testing.assert_allclose(math.sqrt(2.0 * loss.item()), shift, rtol=1e-4)
+    obs_dot = ricker_dot(t0)                                  # obs_dot(t + shift)
+    e = np.sum(obs_dot * 1.4 * ricker_dot(t0))                # E, second form
+    want = shift * obs_dot / e
+    np.testing.assert_allclose(grad, want, atol=1e-3 * np.abs(want).max())
+    # Luo & Schuster (1991), eq. 8b: pseudo-residual = -(2/E) obs_dot dtau.
+    np.testing.assert_allclose(-2.0 * grad, -(2.0 / e) * obs_dot * shift,
+                               atol=2e-3 * np.abs(want).max())
+
+
+def test_traveltime_soft_pick_uses_luo_schuster_crosscorrelation():
     """Centroid of the positive part of f(tau) of Luo & Schuster (1991, before eq. 2)."""
     syn, obs = _pair()
-    for power, sigma in ((2.0, None), (1.0, None), (3.0, 12.0)):
+    for power, sigma, max_lag in ((2.0, None, None), (1.0, None, None),
+                                  (3.0, 12.0, None), (2.0, None, 20)):
         want = 0.0
         for c, d in zip(_traces(syn), _traces(obs)):
             lags, f = _luo_schuster_xcorr(c, d)
             wgt = np.maximum(f, 0.0) ** power
             if sigma is not None:
                 wgt = wgt * np.exp(-lags ** 2 / (2.0 * sigma ** 2))
+            if max_lag is not None:
+                wgt = wgt * (np.abs(lags) <= max_lag)         # tau in [-T, T]
             # A ratio: the division by A_obs in f drops out.
             tau = np.sum(lags * wgt) / np.sum(wgt)
             want += 0.5 * (tau * DT) ** 2
         got = CrossCorrelationTraveltimeLoss(
-            dt=DT, power=power, sigma=sigma, reduction="sum")(
-            _t(syn), _t(obs)).item()
+            dt=DT, pick="soft", power=power, sigma=sigma, max_lag=max_lag,
+            reduction="sum")(_t(syn), _t(obs)).item()
         np.testing.assert_allclose(got, want, rtol=1e-10)
+
+
+def test_traveltime_peak_pick_max_lag_is_luo_schuster_eq2_window():
+    """Luo & Schuster (1991), eq. 2: the maximum is searched for tau in [-T, T]."""
+    syn, obs = _pair()
+    T = 4
+    want = 0.0
+    for c, d in zip(_traces(syn), _traces(obs)):
+        lags, f = _luo_schuster_xcorr(c, d)
+        keep = np.abs(lags) <= T
+        lw, fw = lags[keep], f[keep]
+        i = int(np.argmax(fw))
+        if 0 < i < fw.size - 1:
+            delta = 0.5 * (fw[i - 1] - fw[i + 1]) / (fw[i - 1] - 2 * fw[i] + fw[i + 1])
+        else:
+            delta = 0.0                                       # end point: no refinement
+        want += 0.5 * ((lw[i] + delta) * DT) ** 2
+    got = CrossCorrelationTraveltimeLoss(dt=DT, max_lag=T, reduction="sum")(
+        _t(syn), _t(obs)).item()
+    np.testing.assert_allclose(got, want, rtol=1e-10)
 
 
 # ---------------------------------------------------------------------------

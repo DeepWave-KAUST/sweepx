@@ -90,7 +90,7 @@ def run() -> dict:
 
     # (c) Loss vs. shift — should look like τ²
     ax = axes[1, 0]
-    loss_fn = CrossCorrelationTraveltimeLoss(dt=dt, power=2.0, reduction="sum")
+    loss_fn = CrossCorrelationTraveltimeLoss(pick="soft", dt=dt, power=2.0, reduction="sum")
     tau_grid = np.linspace(-0.080, 0.080, 81)
     vals = []
     with torch.no_grad():
@@ -112,7 +112,7 @@ def run() -> dict:
     # (d) adjoint source
     ax = axes[1, 1]
     syn_g = syn.detach().clone().requires_grad_(True)
-    g = adjoint(CrossCorrelationTraveltimeLoss(dt=dt, power=2.0, reduction="sum"),
+    g = adjoint(CrossCorrelationTraveltimeLoss(pick="soft", dt=dt, power=2.0, reduction="sum"),
                 syn_g, obs)
     # analytical reference: ∂(syn)/∂t (the marquering-style banana kernel proxy)
     dsyn_dt = np.gradient(syn_np, dt)

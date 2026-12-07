@@ -67,7 +67,7 @@ LOSS_FACTORIES = {
     "TraceNormalizedL2Loss": lambda **k: sl.TraceNormalizedL2Loss(),
     # ----- Family C: traveltime --------------------------------------------
     "CrossCorrelationTraveltimeLoss": lambda dt=1e-3, **k:
-        sl.CrossCorrelationTraveltimeLoss(dt=dt, power=2.0, sigma=80.0),
+        sl.CrossCorrelationTraveltimeLoss(pick="soft", dt=dt, power=2.0, sigma=80.0),
     # ----- Family D: envelope / phase --------------------------------------
     "EnvelopeLoss_p2":     lambda **k: sl.EnvelopeLoss(p=2),
     "EnvelopeLoss_p1":     lambda **k: sl.EnvelopeLoss(p=1),
@@ -77,18 +77,18 @@ LOSS_FACTORIES = {
     "ExponentiatedPhaseLoss": lambda **k: sl.ExponentiatedPhaseLoss(),
     "EnvelopePhaseLoss":      lambda **k: sl.EnvelopePhaseLoss(alpha=0.5),
     "TimeFrequencyPhaseLoss": lambda **k: sl.TimeFrequencyPhaseLoss(
-        alpha=0.5, n_fft=128, hop_length=32),
+        phase_measure="cosine", weight="amplitude", transform_scale="none", alpha=0.5, n_fft=128, hop_length=32),
     # ----- Family E: frequency / Laplace -----------------------------------
     "FrequencyDomainL2Loss":  lambda **k: sl.FrequencyDomainL2Loss(),
     "FrequencyPhaseLoss":     lambda **k: sl.FrequencyPhaseLoss(),
     "FrequencyAmplitudeLoss": lambda **k: sl.FrequencyAmplitudeLoss(),
     "LogarithmicShinMinLoss": lambda **k: sl.LogarithmicShinMinLoss(),
-    "LaplaceL2Loss":          lambda dt=1e-3, **k: sl.LaplaceL2Loss(s=5.0, dt=dt),
+    "LaplaceL2Loss":          lambda dt=1e-3, **k: sl.DampedL2Loss(s=5.0, dt=dt),
     # ----- Family F: matching filter / convolution -------------------------
-    "AWILoss":              lambda dt=1e-3, **k: sl.AWILoss(dt=dt, epsilon=1e-3),
+    "AWILoss":              lambda dt=1e-3, **k: sl.AWILoss(direction="syn", solver="spectral", dt=dt, epsilon=1e-3),
     "DeconvolutionLoss":    lambda dt=1e-3, **k: sl.DeconvolutionLoss(dt=dt, epsilon=1e-3),
-    "OTMFLoss_2":           lambda dt=1e-3, **k: sl.OTMFLoss(dt=dt, epsilon=1e-3, order=2),
-    "OTMFLoss_1":           lambda dt=1e-3, **k: sl.OTMFLoss(dt=dt, epsilon=1e-3, order=1),
+    "OTMFLoss_2":           lambda dt=1e-3, **k: sl.OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=1e-3, order=2),
+    "OTMFLoss_1":           lambda dt=1e-3, **k: sl.OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=1e-3, order=1),
     # ----- Family G: density divergences -----------------------------------
     "NIMLoss":              lambda dt=1e-3, **k: sl.NIMLoss(positive="square", dt=dt),
     "JensenShannonLoss":    lambda **k: sl.JensenShannonLoss(positive="square"),

@@ -71,7 +71,7 @@ Differences from the paper
     ``direction="obs"`` this is the reverse AWI functional of Warner & Guasch
     (2016, eq. 6); with ``direction="syn"`` it is their forward functional
     (eq. 4) and, for ``max_lag=None`` and the relative stabiliser, equals
-    :class:`sweepx.loss.AWILoss`.  In both cases the filter comes from the
+    ``AWILoss(direction="syn", solver="spectral")``.  In both cases the filter comes from the
     spectral division above, not from the time-domain eqs. 5 and 3.
 
 References

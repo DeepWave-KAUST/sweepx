@@ -69,7 +69,8 @@ amplitude.
 * `direction="obs", normalize=True` is the reverse AWI functional
   (Warner & Guasch 2016, eq. 6);
 * `direction="syn", normalize=True` is the forward AWI functional (eq. 4)
-  and, for `max_lag=None` and the relative stabiliser, equals `AWILoss`.
+  and, for `max_lag=None` and the relative stabiliser, equals
+  `AWILoss(direction="syn", solver="spectral")`.
 
 In both cases the filter comes from the spectral division, not from the
 time-domain eqs. 5 and 3 of Warner & Guasch (2016).
