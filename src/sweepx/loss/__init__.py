@@ -61,6 +61,7 @@ from .jsd import JensenShannonLoss, jensen_shannon_loss
 from .l1 import L1Loss, l1_loss
 from .l2 import L2Loss, l2_loss
 from .local_similarity import LocalSimilarityLoss, local_similarity_loss
+from .local_traveltime import LocalTraveltimeLoss, local_traveltime_loss
 from .nim import NIMLoss, nim_loss
 from .otmf import OTMFLoss, otmf_loss
 from .robust import (
@@ -111,6 +112,7 @@ __all__ = [
     "LaplaceL2Loss",
     "LaplaceLogLoss",
     "LocalSimilarityLoss",
+    "LocalTraveltimeLoss",
     "LogarithmicShinMinLoss",
     "MultiscaleSSIMLoss",
     "NIMLoss",
@@ -147,6 +149,7 @@ __all__ = [
     "laplace_l2_loss",
     "laplace_log_loss",
     "local_similarity_loss",
+    "local_traveltime_loss",
     "multiscale_ssim_loss",
     "nim_loss",
     "otmf_loss",

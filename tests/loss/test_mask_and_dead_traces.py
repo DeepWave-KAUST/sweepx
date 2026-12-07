@@ -59,6 +59,9 @@ def _make(name: str, **kw):
         # The record is short and cuts the wavelets, which flips the sign of
         # some Laplace transforms; the default raises for such pairs.
         kw.setdefault("opposite_sign", "exclude")
+    if name == "LocalTraveltimeLoss":
+        kw.setdefault("window", 5.0)  # no default window or lag range
+        kw.setdefault("max_lag", 10)
     return cls(**kw)
 
 

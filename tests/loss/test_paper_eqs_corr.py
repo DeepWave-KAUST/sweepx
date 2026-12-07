@@ -16,6 +16,7 @@ from sweepx.loss import (
     CrossCorrelationTraveltimeLoss,
     GlobalCorrelationLoss,
     LocalSimilarityLoss,
+    LocalTraveltimeLoss,
     NIMLoss,
     TraceNormalizedL2Loss,
 )
@@ -366,3 +367,131 @@ def test_nim_abs_is_donno_eq1_1_with_absolute_value():
         j += 0.5 * _trapz((q - qobs) ** 2, DT)
     got = NIMLoss(positive="abs", dt=DT, reduction="sum")(_t(syn), _t(obs)).item()
     np.testing.assert_allclose(got, j, rtol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# LocalTraveltimeLoss (Hu et al. 2020)
+# ---------------------------------------------------------------------------
+
+LT_SIGMA, LT_T0, LT_HOP = 9.0, 14, 3
+
+
+def _lt_window(sigma=LT_SIGMA, dt=DT, truncate=4.0):
+    half = math.ceil(truncate * sigma)
+    j = np.arange(-half, half + 1)
+    g = np.exp(-0.5 * (j / sigma) ** 2)
+    return g / np.sqrt((g * g).sum() * dt), half
+
+
+def _lt_by_hand(u, d, weight):
+    """Hu et al. (2020), eqs 1, 3, 4, 5 and W, for one trace, with loops.
+
+    Returns the value of eq. 5 and the adjoint source of eq. 10.
+    """
+    h, half = _lt_window()
+    L = 2 * half + 1
+    up = np.pad(u, half)
+    dp = np.pad(d, half)
+    value, adj = 0.0, np.zeros(len(u) + 2 * half)
+    for k in range(0, len(u), LT_HOP):
+        U = up[k:k + L] * h                               # eq. 1
+        D = dp[k:k + L] * h
+        Dz = np.pad(D, LT_T0 + 1)                         # D(k, t + tau), zero outside
+
+        def shifted(tau):
+            return Dz[LT_T0 + 1 + tau: LT_T0 + 1 + tau + L]
+
+        lags = np.arange(-LT_T0, LT_T0 + 1)
+        c = np.array([np.sum(U * shifted(t)) for t in lags])   # eq. 3, numerator
+        i0 = int(np.argmax(c))                                 # eq. 4
+        if c[i0] <= 0:
+            continue                                           # no pick
+        k0 = lags[i0]
+        at_end = i0 == 0 or i0 == len(c) - 1                   # unrefined, no gradient
+        if at_end:
+            delta = 0.0
+        else:
+            curv = c[i0 - 1] - 2 * c[i0] + c[i0 + 1]
+            delta = 0.5 * (c[i0 - 1] - c[i0 + 1]) / curv
+        tau = (k0 + delta) * DT
+        if weight == "energy":
+            dU = (np.pad(U, 1)[2:] - np.pad(U, 1)[:-2]) / (2 * DT)
+            W = np.abs(D).max() / np.abs(U).max() * np.sum(dU * dU) * DT
+        else:
+            W = 1.0
+        value += 0.5 * W * tau ** 2 * LT_HOP * DT              # eq. 5
+        if at_end:
+            continue
+        # eq. 10 with the discrete operators of the docstring
+        Dm, D0, Dp = shifted(k0 - 1), shifted(k0), shifted(k0 + 1)
+        d_dot = (Dp - Dm) / (2 * DT) + delta * (Dp - 2 * D0 + Dm) / DT
+        E = -np.sum(U * (Dp - 2 * D0 + Dm)) / DT ** 2          # = int Ddot Udot dt
+        adj[k:k + L] += W * tau * d_dot / E * h * LT_HOP * DT
+    return value, adj[half:half + len(u)]
+
+
+def _lt_loss(weight):
+    return LocalTraveltimeLoss(window=LT_SIGMA, max_lag=LT_T0, dt=DT, hop=LT_HOP,
+                               weight=weight, reduction="sum")
+
+
+def test_local_traveltime_value_is_hu_eq5():
+    """Hu et al. (2020), eq. 5 with eqs 1, 3, 4; W = 1 and W of the text after eq. 14."""
+    syn, obs = _pair()
+    for weight in ("none", "energy"):
+        ref = sum(_lt_by_hand(s, d, weight)[0] for s, d in zip(_traces(syn), _traces(obs)))
+        assert ref > 0
+        got = float(_lt_loss(weight)(_t(syn), _t(obs)))
+        np.testing.assert_allclose(got, ref, rtol=1e-10)
+
+
+def test_local_traveltime_gradient_is_hu_eq10():
+    """Hu et al. (2020), eq. 10: adjoint source with W held constant (eq. 6)."""
+    syn, obs = _pair()
+    for weight in ("none", "energy"):
+        s = _t(syn).clone().requires_grad_(True)
+        (g,) = torch.autograd.grad(_lt_loss(weight)(s, _t(obs)), s)
+        ref = np.stack([_lt_by_hand(a, b, weight)[1]
+                        for a, b in zip(_traces(syn), _traces(obs))], -1)
+        assert np.abs(ref).max() > 0
+        np.testing.assert_allclose(g[0, :, :, 0].numpy(), ref,
+                                   rtol=1e-8, atol=1e-10 * np.abs(ref).max())
+
+
+def test_local_traveltime_window_is_hu_eq1_eq2():
+    """Hu et al. (2020), eqs 1-2: ||h||_2 = 1 and the windows sum back to the trace."""
+    loss = LocalTraveltimeLoss(window=LT_SIGMA, max_lag=LT_T0, dt=DT, hop=1)
+    u = torch.tensor(_pair()[0][:, 0])[None]
+    h = loss._gaussian(u)
+    np.testing.assert_allclose(float((h * h).sum() * DT), 1.0, rtol=1e-12)
+    U = loss._localise(u, h)                               # (1, nt, L), eq. 1
+    # eq. 2: u(t) = int U(k, t) h(t - k) dk, dk = dt
+    back = torch.zeros(u.shape[-1] + 2 * loss.half, dtype=u.dtype)
+    for k in range(u.shape[-1]):
+        back[k:k + h.numel()] += U[0, k] * h * DT
+    # Window centres lie inside the record, so the sum is complete only for
+    # samples at least one half-window away from both ends.
+    inner = slice(loss.half, u.shape[-1] - loss.half)
+    np.testing.assert_allclose(back[loss.half:-loss.half][inner].numpy(),
+                               u[0][inner].numpy(), rtol=0, atol=1e-6)
+
+
+def test_local_traveltime_recovers_a_different_shift_for_each_event():
+    """Two events with different delays (Hu et al. 2020, Fig. 5): each window
+    centred on an event returns the delay of that event."""
+    nt, dt = 500, 0.004
+    obs = _ricker(0.60, 10.0, nt, dt) + 0.8 * _ricker(1.40, 10.0, nt, dt)
+    syn = _ricker(0.60 - 0.048, 10.0, nt, dt) + 0.8 * _ricker(1.40 + 0.032, 10.0, nt, dt)
+    loss = LocalTraveltimeLoss(window=17.0, max_lag=25, dt=dt, hop=1)
+    k, tau, _ = loss.local_shifts(torch.tensor(syn).view(1, nt, 1, 1),
+                                  torch.tensor(obs).view(1, nt, 1, 1))
+    tau = tau[0].numpy()
+    # obs later than syn -> positive
+    np.testing.assert_allclose(tau[round(0.58 / dt)], 0.048, atol=0.002)
+    np.testing.assert_allclose(tau[round(1.42 / dt)], -0.032, atol=0.002)
+
+
+def test_local_traveltime_zero_for_identical_and_scaled_data():
+    syn, _ = _pair()
+    for weight in ("none", "energy"):
+        assert float(_lt_loss(weight)(_t(syn), _t(2.5 * syn))) < 1e-20

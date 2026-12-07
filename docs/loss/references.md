@@ -116,6 +116,9 @@ author.
 * Luo, Y. & Schuster, G. T. (1991). *Wave-equation traveltime inversion.*
   **Geophysics** 56 (5), 645-653.
   doi:[10.1190/1.1443081](https://doi.org/10.1190/1.1443081)
+* Hu, Y., Han, L. G., Liu, Y. S. & Jin, Z. Y. (2020). *Wave equation-based
+  local traveltime inversion.* **Earth and Space Science** 7, e2020EA001193.
+  doi:[10.1029/2020EA001193](https://doi.org/10.1029/2020EA001193)
 * Marquering, H., Dahlen, F. A. & Nolet, G. (1999). *Three-dimensional
   sensitivity kernels for finite-frequency traveltimes: the banana-doughnut
   paradox.* Geophys. J. Int. 137 (3), 805-815.

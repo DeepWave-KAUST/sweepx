@@ -47,6 +47,10 @@ def _make(name: str):
         # The record is short and cuts the wavelets, which flips the sign of
         # some Laplace transforms; the default raises for such pairs.
         kw["opposite_sign"] = "exclude"
+    if name == "LocalTraveltimeLoss":
+        # weight="energy" detaches W (Hu et al. 2020, eq. 6), so its gradient
+        # is not the derivative of the value; W = 1 is.
+        kw.update(window=5.0, max_lag=10, hop=2, weight="none")
     if "tol" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000

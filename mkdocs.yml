@@ -348,6 +348,7 @@ nav:
         - Student-t NLL: loss/losses/student_t.md
         - Trace-normalised L2 / NCC: loss/losses/correlation.md
         - Cross-correlation travel-time: loss/losses/traveltime.md
+        - Local traveltime: loss/losses/local_traveltime.md
         - Envelope (Bozdağ / Wu / Chi): loss/losses/envelope.md
         - Instantaneous phase + Envelope+Phase: loss/losses/inst_phase.md
         - Exponentiated phase (Yuan 2020): loss/losses/exponentiated_phase.md
