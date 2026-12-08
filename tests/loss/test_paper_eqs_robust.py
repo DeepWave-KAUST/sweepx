@@ -327,6 +327,15 @@ def test_geman_mcclure_is_c2_times_charbonnier_table1_phi_gm(c):
 
 
 @pytest.mark.parametrize("c", SCALES)
+def test_geman_mcclure_is_c2_times_geman_mcclure_eq43_plus_one(c):
+    """Geman & McClure (1985, eq. 4.3): Phi(xi) = -1 / (1 + (xi/delta)^2), delta = c."""
+    syn, obs = _pair()
+    big_phi = -1.0 / (1 + ((syn - obs) / c) ** 2)
+    assert _value(GemanMcClureLoss(c=c, reduction="sum"), syn, obs) == pytest.approx(
+        c ** 2 * (big_phi + 1).sum(), rel=RTOL)
+
+
+@pytest.mark.parametrize("c", SCALES)
 def test_tukey_matches_docstring_formula(c):
     """Docstring formula: c^2/6 (1 - [1 - (r/c)^2]^3) for |r| <= c, c^2/6 beyond."""
     syn, obs = _pair()
@@ -340,3 +349,14 @@ def test_tukey_matches_docstring_formula(c):
     psi = np.where(np.abs(r) <= c, r * (1 - (r / c) ** 2) ** 2, 0.0)
     np.testing.assert_allclose(
         _grad(TukeyLoss(c=c, reduction="sum"), syn, obs), psi, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize("c", SCALES)
+def test_tukey_gradient_is_c_times_beaton_tukey_psi(c):
+    """Beaton & Tukey (1974, p. 151): psi(u) = u w(u), w(u) = (1 - u^2)^2 for |u| <= 1, 0 else."""
+    syn, obs = _pair()
+    u = (syn - obs) / c
+    w = np.where(np.abs(u) <= 1, (1 - u ** 2) ** 2, 0.0)
+    np.testing.assert_allclose(
+        _grad(TukeyLoss(c=c, reduction="sum"), syn, obs), c * u * w,
+        rtol=1e-12, atol=1e-15)

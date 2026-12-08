@@ -111,8 +111,10 @@ class DeconvolutionLoss(BaseFWILoss):
         ``epsilon`` times the peak power spectrum of the trace in the
         denominator.  ``"absolute"``: :math:`\\epsilon^2` is ``epsilon``.
     max_lag
-        :math:`\\tau_0` of eq. 15 in seconds; lags beyond it are not
-        penalised.  ``None`` (default) keeps all lags.
+        Largest penalised cross-correlation lag in seconds; lags beyond it
+        are not penalised.  It equals :math:`2\\tau_0` in the convention of
+        eqs. 15 and 19 (see the lag axis below).  ``None`` (default) keeps all
+        lags.
     normalize
         If True, divide the penalty by :math:`\\sum_\\tau d(\\tau)^2`, which
         makes the loss independent of amplitude.  Not part of Luo & Sava

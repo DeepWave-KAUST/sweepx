@@ -27,8 +27,10 @@ of Crase et al. (1990, eq. 14).
         \\end{cases}
 
 The derivative is :math:`r\\,[1 - (r/c)^2]^2` for :math:`|r| \\le c` and zero
-beyond.  Not checked against the original paper (Beaton & Tukey 1974 is not
-in the reference library).
+beyond, i.e. :math:`c\\,\\psi(r/c)` with :math:`\\psi(u) = u\\,w(u)` and the
+biweight :math:`w(u) = (1 - u^2)^2` for :math:`|u| \\le 1`, zero else
+(Beaton & Tukey 1974, section 7, p. 151).  The paper gives :math:`\\psi` and
+:math:`w` only; the value above is the integral of the derivative.
 
 **Geman-McClure** (:class:`GemanMcClureLoss`)
 
@@ -38,9 +40,10 @@ in the reference library).
         = c^2\\, \\varphi_{GM}(r/c),
 
 where :math:`\\varphi_{GM}(t) = t^2/(1 + t^2)` is the form quoted by
-Charbonnier et al. (1997, Table I) with a reference to Geman & McClure
-(1985).  Not checked against the original paper (Geman & McClure 1985 is not
-in the reference library).
+Charbonnier et al. (1997, Table I).  Geman & McClure (1985, eq. 4.3) write
+:math:`\\Phi(\\xi) = -1/\\bigl(1 + (\\xi/\\delta)^2\\bigr)`; with
+:math:`\\delta = c` the loss is :math:`c^2\\,(\\Phi + 1)`, so the two differ by
+an additive constant and the factor :math:`c^2`.
 
 For :math:`|r| \\ll c` the Cauchy and Tukey losses tend to
 :math:`\\tfrac{1}{2} r^2` and the Geman-McClure loss tends to :math:`r^2`.
@@ -65,8 +68,12 @@ Differences from the paper
 
 ``TukeyLoss``
 
-* No equation of a paper in the reference library is implemented; the
-  formula above is what the code evaluates.
+* Beaton & Tukey (1974) define the weight :math:`w` and :math:`\\psi`, not the
+  value; the value is the integral of :math:`c\\,\\psi(r/c)`.
+* The paper scales the residuals by :math:`cS`, with :math:`c = 2` and
+  :math:`S` the H-spread (interquartile range) of the residuals of the
+  previous fit, and solves by iteratively reweighted least squares.  Here
+  ``c`` is a fixed constant in data units.
 * ``c`` is a constant (default 1.0).  Samples with :math:`|r| > c` have
   zero gradient, so ``c`` has to be larger than the residuals that should
   drive the update.
@@ -76,9 +83,12 @@ Differences from the paper
 
 ``GemanMcClureLoss``
 
-* The value is :math:`c^2` times :math:`\\varphi_{GM}(r/c)` as quoted by
-  Charbonnier et al. (1997, Table I).  That paper uses it as a potential on
-  image gradients; here it is applied to data residuals.
+* The value is :math:`c^2(\\Phi(r) + 1)` with :math:`\\Phi` of Geman & McClure
+  (1985, eq. 4.3) and :math:`\\delta = c`, i.e. :math:`c^2\\varphi_{GM}(r/c)` as
+  quoted by Charbonnier et al. (1997, Table I).
+* Geman & McClure (1985) use :math:`\\Phi` in a prior on the differences
+  between neighbouring pixels, and Charbonnier et al. (1997) as a potential
+  on image gradients; here it is applied to data residuals.
 * ``c`` is a constant (default 1.0) and the default reduction is the
   mean.
 
@@ -148,7 +158,7 @@ class TukeyLoss(BaseFWILoss):
     """Tukey biweight misfit.
 
     Samples with :math:`|r| > c` contribute the constant :math:`c^2/6` and
-    have zero gradient.  Not checked against the original paper.
+    have zero gradient.  Weight function of Beaton & Tukey (1974, p. 151).
 
     Parameters
     ----------
@@ -185,7 +195,8 @@ class TukeyLoss(BaseFWILoss):
 class GemanMcClureLoss(BaseFWILoss):
     """Geman-McClure misfit, :math:`c^2 \\varphi_{GM}(r/c)` (form of Charbonnier et al. 1997, Table I).
 
-    Not checked against the original paper.
+    Equals :math:`c^2(\\Phi + 1)` with :math:`\\Phi` of Geman & McClure (1985,
+    eq. 4.3) and :math:`\\delta = c`.
 
     Parameters
     ----------

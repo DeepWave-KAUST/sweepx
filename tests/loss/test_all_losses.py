@@ -22,6 +22,7 @@ import pytest
 import torch
 
 from sweepx.loss import (
+    AMFLoss,
     AWILoss,
     CauchyLoss,
     CrossCorrelationTraveltimeLoss,
@@ -39,11 +40,14 @@ from sweepx.loss import (
     HybridL1L2Loss,
     InstantaneousPhaseLoss,
     JensenShannonLoss,
+    KantorovichRubinsteinLoss,
     L1Loss,
     L2Loss,
+    DampedDeconvolutionLoss,
     DampedL2Loss,
     LaplaceLogLoss,
     LocalSimilarityLoss,
+    ShapingLocalSimilarityLoss,
     MultiscaleSSIMLoss,
     LogarithmicShinMinLoss,
     NIMLoss,
@@ -102,15 +106,20 @@ def _make_losses():
         ("LaplaceLog", LaplaceLogLoss(dt=1e-3)),
         ("AWI", AWILoss(dt=1e-3)),
         ("Deconvolution", DeconvolutionLoss(dt=1e-3)),
+        # nt = 48 at 1 ms: bins every 20.8 Hz, so the band must reach well above 3 Hz.
+        ("DampedDeconvolution", DampedDeconvolutionLoss(dt=1e-3, f_max=200.0)),
+        ("AMF", AMFLoss(dt=1e-3)),
         ("OTMF_2", OTMFLoss(dt=1e-3, order=2)),
         ("OTMF_1", OTMFLoss(dt=1e-3, order=1)),
         ("NIM", NIMLoss(dt=1e-3)),
         ("JensenShannon", JensenShannonLoss()),
+        ("KantorovichRubinstein", KantorovichRubinsteinLoss(dt=1e-3)),
         ("Wasserstein1", Wasserstein1Loss(dt=1e-3)),
         ("Wasserstein2", Wasserstein2Loss(dt=1e-3, n_quantiles=64)),
         ("Sinkhorn", SinkhornLoss(epsilon=1e-2, dt=1e-3)),
         ("SoftDTW", SoftDTWLoss(gamma=1.0)),
         ("LocalSimilarity", LocalSimilarityLoss(sigma_samples=4.0)),
+        ("ShapingLocalSimilarity", ShapingLocalSimilarityLoss(radius=7)),
         ("MultiscaleSSIM", MultiscaleSSIMLoss()),
     ]
     if HAS_SCIPY:

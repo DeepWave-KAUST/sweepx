@@ -17,6 +17,11 @@ import sweepx.loss as L
 DT, NT, NR = 0.004, 48, 3
 LOSSES = sorted(
     n for n in L.__all__ if n.endswith("Loss") and n != "BaseFWILoss"
+    # The gradient of the KR norm is the maximiser of the linear programme
+    # (Métivier et al. 2016, eq. 32): the derivative of the converged maximum,
+    # not of the value after a finite number of iterations.  It is checked
+    # against the exact maximum in test_paper_eqs_ot.py.
+    and n != "KantorovichRubinsteinLoss"
 )
 # L1 has a kink at zero residual; every other loss is smooth at the test point.
 RTOL = {"SinkhornLoss": 1e-4}
@@ -43,6 +48,9 @@ def _make(name: str):
         kw["n_fft"] = 32
     if name == "DampedL2Loss":
         kw["s"] = 5.0                # no default damping rate
+    if name == "DampedDeconvolutionLoss":
+        # 48 samples at 4 ms: bins every 5.2 Hz, above the default 3 Hz band.
+        kw["f_max"] = 60.0
     if name == "LaplaceLogLoss":
         # The record is short and cuts the wavelets, which flips the sign of
         # some Laplace transforms; the default raises for such pairs.
@@ -51,7 +59,14 @@ def _make(name: str):
         # weight="energy" detaches W (Hu et al. 2020, eq. 6), so its gradient
         # is not the derivative of the value; W = 1 is.
         kw.update(window=5.0, max_lag=10, hop=2, weight="none")
-    if "tol" in sig:
+    if name == "AMFLoss":
+        # On these 48-sample traces the stopping rule of Zhu & Fomel's
+        # program ends after 19 conjugate-gradient iterations, about as many
+        # as the samples that carry signal; such late iterates are dominated
+        # by rounding and so are central differences.  Five iterations here;
+        # the default is checked on longer traces in test_paper_eqs_mf.py.
+        kw.update(n_iter=5, tol=0.0)
+    if "max_iter" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000
     return getattr(L, name)(**kw)
@@ -59,12 +74,31 @@ def _make(name: str):
 
 @pytest.mark.parametrize("name", LOSSES)
 def test_directional_derivative(name):
+    _check(name, _make(name))
+
+
+# Options whose terms the default constructors do not exercise.
+OPTIONS = [
+    ("OTMFLoss", {"stereo": 0.5}),
+    # sigma of 7.5 samples: for a Gaussian of 3 samples the running sum of
+    # the target is flat in double precision beyond about 8 sigma, the map of
+    # eq. 11 jumps across the flat parts, and central differences of every
+    # step size cross such jumps (with or without the stereo term).
+    ("OTMFLoss", {"stereo": 0.5, "target": "gaussian", "sigma": 0.03}),
+]
+
+
+@pytest.mark.parametrize("name,kw", OPTIONS, ids=[f"{n}-{k}" for n, k in OPTIONS])
+def test_directional_derivative_of_options(name, kw):
+    _check(name, getattr(L, name)(dt=DT, **kw))
+
+
+def _check(name, loss):
     torch.manual_seed(0)
     obs = _gather(0.0, 1.0)
     syn = _gather(0.006, 1.5) + 0.01 * torch.randn(obs.shape, dtype=torch.float64)
     assert syn.abs().max() > obs.abs().max()
     syn.requires_grad_(True)
-    loss = _make(name)
     (g,) = torch.autograd.grad(loss(syn, obs), syn)
     v = torch.randn_like(syn)
     v /= v.norm()

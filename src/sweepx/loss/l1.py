@@ -10,9 +10,9 @@ This is the criterion :math:`W_{L_1} = |(d - f(m))/\\sigma|` of Crase et al.
 (1990, eq. 3), summed as in their eq. 1, with :math:`\\sigma = 1`, and
 :math:`C_{\\ell_1} = \\sum_i |s_{d_i} \\Delta d_i|` of Brossier et al. (2010,
 eq. 4) for real data with :math:`S_d = I`.  The derivative with respect to
-the synthetic data is :math:`\\operatorname{sgn}(r)` with
-:math:`\\operatorname{sgn}(0) = 0` (Crase et al. 1990, eq. 13; Brossier et
-al. 2010, eq. 5).
+the synthetic data is :math:`\\operatorname{sgn}(r)` (Brossier et al. 2010,
+eq. 5, for real data) with :math:`\\operatorname{sgn}(0) = 0` (Crase et al.
+1990, eq. 13; Brossier et al. assume :math:`|\\Delta d_i| > 0`).
 
 Differences from the paper
 --------------------------

@@ -19,7 +19,7 @@ import pytest
 import scipy.stats
 import torch
 
-from sweepx.loss import AWILoss, DeconvolutionLoss, OTMFLoss
+from sweepx.loss import AMFLoss, AWILoss, DampedDeconvolutionLoss, DeconvolutionLoss, OTMFLoss
 
 DT, NT = 0.004, 64
 N = 2 * NT                      # filter length / period of the division
@@ -305,6 +305,80 @@ def test_deconvolution_is_four_over_n2_times_luo_sava_eq18_on_paper_lag_axis():
     assert float(got) == pytest.approx(factor * H_win, rel=1e-10)
 
 
+# ------------------------------------------------- Damped deconvolution
+
+def _choi_eq1_to_5(s, o, dt, alpha, f_max, eps):
+    """Choi & Alkhalifah (2018), eqs. 1-5, with w(t) = |t|; returns (E, f, keep, D, m)."""
+    nt = s.size
+    t = np.arange(nt) * dt
+    damp = np.exp(-alpha * t)                                     # eq. 1
+    m = min(int(np.floor(f_max * nt * dt + 1e-9)), nt // 2)
+    U = np.fft.rfft(s * damp)[: m + 1]                            # eq. 2
+    D = np.fft.rfft(o * damp)[: m + 1]
+    keep = np.abs(D) >= eps * np.abs(D).max()
+    F = np.where(keep, U / np.where(keep, D, 1.0), 1.0)           # eq. 3
+    f = np.fft.irfft(F, 2 * m)                                    # eq. 4
+    step = nt * dt / (2 * m)
+    j = np.arange(2 * m)
+    lag = np.where(j < m, j, j - 2 * m) * step
+    return 0.5 * np.sum((f * np.abs(lag)) ** 2), f, keep, D, m, lag   # eq. 5
+
+
+@pytest.mark.parametrize("alpha, f_max, eps", [(4.0, 40.0, 0.1), (0.0, 60.0, 0.01), (8.0, 25.0, 0.3)])
+def test_damped_deconvolution_is_choi_alkhalifah_eq1_to_eq5(alpha, f_max, eps):
+    syn, obs = _pair()
+    expected = [_choi_eq1_to_5(syn[:, k], obs[:, k], DT, alpha, f_max, eps)[0]
+                for k in range(syn.shape[1])]
+    got = DampedDeconvolutionLoss(dt=DT, alpha=alpha, f_max=f_max, epsilon=eps,
+                                  reduction="none")(_t(syn), _t(obs))
+    np.testing.assert_allclose(got.numpy().ravel(), expected, rtol=1e-10)
+
+
+def test_damped_deconvolution_filter_is_choi_alkhalifah_eq4():
+    syn, obs = _pair()
+    f_got, lag_got = DampedDeconvolutionLoss(dt=DT, f_max=40.0).filter(_t(syn), _t(obs))
+    for k in range(syn.shape[1]):
+        _, f, _, _, _, lag = _choi_eq1_to_5(syn[:, k], obs[:, k], DT, 4.0, 40.0, 0.1)
+        np.testing.assert_allclose(f_got[k].numpy(), f, rtol=0, atol=1e-12 * np.abs(f).max())
+    np.testing.assert_allclose(lag_got.numpy(), lag, rtol=1e-12)
+
+
+def test_damped_deconvolution_is_zero_for_identical_traces():
+    """eq. 3 gives 1 at every frequency, f is an impulse at t = 0, and w(0) = 0."""
+    _, obs = _pair()
+    got = DampedDeconvolutionLoss(dt=DT, f_max=40.0, reduction="sum")(_t(obs), _t(obs))
+    assert abs(float(got)) < 1e-25
+
+
+@pytest.mark.parametrize("f_max", [40.0, 55.0])
+def test_damped_deconvolution_gradient_is_choi_alkhalifah_eq7(f_max):
+    """Adjoint source of eq. 7, zero-padded to the Nyquist frequency, with the
+    bins below the threshold set to zero and the bin at omega_M counted once;
+    the gradient is nt / (2M) times it."""
+    syn, obs = _pair()
+    alpha, eps = 4.0, 0.1
+    x = _t(syn).requires_grad_(True)
+    DampedDeconvolutionLoss(dt=DT, alpha=alpha, f_max=f_max, epsilon=eps,
+                            reduction="sum")(x, _t(obs)).backward()
+    t = np.arange(NT) * DT
+    for k in range(syn.shape[1]):
+        _, f, keep, D, m, lag = _choi_eq1_to_5(syn[:, k], obs[:, k], DT, alpha, f_max, eps)
+        G = np.fft.rfft(lag ** 2 * f)                             # FFT[w^2 f]
+        R = np.zeros(NT // 2 + 1, complex)
+        R[: m + 1] = np.where(keep, G / np.conj(np.where(keep, D, 1.0)), 0.0)
+        if m < NT // 2:
+            R[m] *= 0.5
+        r = np.fft.irfft(R, NT) * np.exp(-alpha * t)              # eq. 7
+        np.testing.assert_allclose(x.grad[0, :, k, 0].numpy(), NT / (2 * m) * r,
+                                   rtol=1e-9, atol=1e-12 * np.abs(r).max())
+
+
+def test_damped_deconvolution_rejects_a_band_without_bins():
+    syn, obs = _pair()
+    with pytest.raises(ValueError, match="keeps no bin"):
+        DampedDeconvolutionLoss(dt=DT, f_max=1.0)(_t(syn), _t(obs))
+
+
 # -------------------------------------------------------------------- OTMF
 
 def _eq20(w):
@@ -419,6 +493,314 @@ def test_otmf_delta_target_is_sun_alkhalifah_eq8_eq10_eq20():
     total = sum(_eq20(_eq8(syn[:, k], obs[:, k])[0]) for k in range(syn.shape[1]))
     got = OTMFLoss(dt=DT, target="delta", reduction="sum")(_t(syn), _t(obs))
     assert float(got) == pytest.approx(_SPAN ** 2 * total, rel=1e-10)
+
+
+def _gaussian_target(sigma):
+    g = np.exp(-0.5 * (_LAG_CENTRED / sigma) ** 2)
+    return g / g.sum()
+
+
+def _sotmf_eq7(syn, obs, l, sigma):
+    """Sun & Alkhalifah (2019c), eq. 7 on the unit interval for (nt, nr) gathers:
+    sum_i W2^2(w_i, delta) + l W2^2(w_i, w_{i+1}), delta a narrow Gaussian."""
+    wt = []
+    for k in range(syn.shape[1]):
+        w, _ = _eq8(syn[:, k], obs[:, k])
+        wt.append(w ** 2 / np.sum(w ** 2))                            # eq. 2 (2019b eq. 10)
+    g = _gaussian_target(sigma)
+    focus = sum(_eq11(w, g) for w in wt)                              # eq. 3
+    coherence = sum(_eq11(wt[k], wt[k + 1]) for k in range(len(wt) - 1))   # eq. 6
+    return focus + l * coherence
+
+
+def test_stereo_otmf_is_sun_alkhalifah_2019c_eq7():
+    """Sun & Alkhalifah (2019c), eq. 7, with the Gaussian approximation of the delta."""
+    syn, obs = _pair()
+    sigma, l = 0.012, 0.7
+    got = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, stereo=l,
+                   reduction="sum")(_t(syn), _t(obs))
+    # rel=1e-5 for the same reason as the Gaussian test above.
+    assert float(got) == pytest.approx(_SPAN ** 2 * _sotmf_eq7(syn, obs, l, sigma), rel=1e-5)
+    plain = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, reduction="sum")(_t(syn), _t(obs))
+    assert float(got) > float(plain)
+
+
+def test_stereo_otmf_pairs_receivers_of_one_shot_and_component_and_skips_masked_traces():
+    """The neighbours x_{i+1} of eq. 6 are the next receivers of the same shot and component."""
+    syn, obs = _pair()
+    sigma, l = 0.012, 0.5
+    s4 = np.stack([syn, syn[:, ::-1]], 0)[..., None].repeat(2, axis=-1)   # (2, nt, 3, 2)
+    o4 = np.stack([obs, obs[:, ::-1]], 0)[..., None].repeat(2, axis=-1)
+    s4[..., 1] *= 1.5                                                     # second component
+    want = 0.0
+    for shot in range(2):
+        for comp in range(2):
+            want += _sotmf_eq7(s4[shot, :, :, comp], o4[shot, :, :, comp], l, sigma)
+    loss = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, stereo=l, reduction="sum")
+    got = loss(torch.tensor(s4), torch.tensor(o4))
+    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-5)
+    # Masking the middle receiver of every line removes it and both of its pairs.
+    mask = torch.ones(1, 1, 3, 1, dtype=torch.float64)
+    mask[0, 0, 1, 0] = 0.0
+    loss = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, stereo=l, reduction="sum", mask=mask)
+    got = loss(torch.tensor(s4), torch.tensor(o4))
+    g = _gaussian_target(sigma)
+    want = 0.0
+    for shot in range(2):
+        for comp in range(2):
+            for k in (0, 2):
+                w, _ = _eq8(s4[shot, :, k, comp], o4[shot, :, k, comp])
+                want += _eq11(w ** 2 / np.sum(w ** 2), g)
+    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-5)
+
+
+def test_stereo_otmf_rejects_a_negative_weight():
+    with pytest.raises(ValueError):
+        OTMFLoss(dt=DT, stereo=-1.0)
+
+
+# --------------------------------------------------------------------- AMF
+
+def _triangle_matrix(n, r):
+    """Triangle smoother of radius r (weights (r-|k|)/r^2), even reflection."""
+    h = np.zeros((n, n))
+    for i in range(n):
+        for k in range(-(r - 1), r):
+            j = i + k
+            while j < 0 or j >= n:
+                j = -1 - j if j < 0 else 2 * n - 1 - j
+            h[i, j] += (r - abs(k)) / r ** 2
+    return h
+
+
+def _amf_system(pred, meas, gamma, radius, radius_gamma):
+    """Zhu & Fomel (2016), eq. 4 with dense matrices, as the authors' program sets it up.
+
+    D is made of the measured trace at t / gamma (linear interpolation, zero
+    after the last sample); H is triangle smoothing along t and gamma;
+    lambda^2 is the mean of d(t / gamma)^2.  Returns D, H and
+    M = H^T (D^T D - lambda^2 I) H + lambda^2 I, so that f = H M^{-1} H^T D^T p.
+    """
+    nt, m = pred.size, gamma.size
+    t = np.arange(nt + 1.0)
+    padded = np.concatenate([meas, [0.0]])
+    stretched = np.stack([np.interp(t[:-1] / g, t, padded, right=0.0) for g in gamma])
+    dmat = np.hstack([np.diag(row) for row in stretched])            # (D f)(t) = sum_g d(t/g) f(g, t)
+    h = np.kron(_triangle_matrix(m, radius_gamma), _triangle_matrix(nt, radius))
+    lam2 = np.mean(stretched ** 2)
+    eye = np.eye(m * nt)
+    return dmat, h, h.T @ (dmat.T @ dmat - lam2 * eye) @ h + lam2 * eye
+
+
+def _krylov(mmat, b, k):
+    """Minimiser of x^T M x / 2 - b^T x over span{b, Mb, ..., M^(k-1) b}: the
+    k-th conjugate-gradient iterate from x = 0 (Fletcher & Reeves 1964)."""
+    basis = np.zeros((b.size, k))
+    q = b / np.linalg.norm(b)
+    for i in range(k):
+        for _ in range(2):                                           # reorthogonalise
+            q = q - basis[:, :i] @ (basis[:, :i].T @ q)
+        basis[:, i] = q / np.linalg.norm(q)
+        q = mmat @ basis[:, i]
+    return basis @ np.linalg.solve(basis.T @ mmat @ basis, basis.T @ b)
+
+
+def _sflpf_iterations(mmat, b, n_iter, tol):
+    """Iterations after which the stopping rule of the authors' program ends:
+    the first k with |r_k|^2 < tol |r_0|^2 or |r_k|^2 < tol |r_(k-1)|^2."""
+    r = [b @ b]
+    for k in range(1, n_iter + 1):
+        res = b - mmat @ _krylov(mmat, b, k)
+        r.append(res @ res)
+        if r[k] < tol * r[0] or r[k] < tol * r[k - 1]:
+            return k
+    return n_iter
+
+
+def _eq6(f, gamma):
+    w = np.repeat(gamma - 1.0, f.size // gamma.size)
+    return 0.5 * np.sum((w * f) ** 2) / np.sum(f ** 2), w
+
+
+_AMF_NT = 40
+_AMF_GAMMA = dict(gamma_min=0.85, gamma_max=1.15)
+
+
+def _amf_pair():
+    syn, obs = _pair()
+    return syn[:_AMF_NT], obs[:_AMF_NT]
+
+
+@pytest.mark.parametrize("radius,radius_gamma,n_gamma,n_iter",
+                         [(1, 1, 7, 1), (1, 1, 7, 6), (3, 1, 7, 1), (3, 1, 7, 4), (4, 2, 5, 9)])
+def test_amf_is_zhu_fomel_eq4_after_n_iter_conjugate_gradient_steps(
+        radius, radius_gamma, n_gamma, n_iter):
+    """Eq. 4 by n_iter conjugate-gradient steps from zero, and eq. 6.  Without
+    smoothing (radius 1) the iterations run on traces of nt samples."""
+    syn, obs = _amf_pair()
+    loss = AMFLoss(dt=DT, n_gamma=n_gamma, radius=radius, radius_gamma=radius_gamma,
+                   n_iter=n_iter, tol=0.0, reduction="none", **_AMF_GAMMA)
+    gamma = loss.gamma(dtype=torch.float64).numpy()
+    f_got = loss.filter(_t(syn), _t(obs)).numpy()
+    j_got = loss(_t(syn), _t(obs)).numpy()
+    for k in range(syn.shape[1]):
+        dmat, h, mmat = _amf_system(syn[:, k], obs[:, k], gamma, radius, radius_gamma)
+        f = h @ _krylov(mmat, h.T @ dmat.T @ syn[:, k], n_iter)
+        np.testing.assert_allclose(f_got[k].reshape(-1), f, rtol=0, atol=1e-9 * np.abs(f).max())
+        assert j_got[k] == pytest.approx(_eq6(f, gamma)[0], rel=1e-9)
+
+
+@pytest.mark.parametrize("radius", [1, 3])
+def test_amf_stops_with_the_rule_of_the_authors_program(radius):
+    """A trace stops after the first step whose squared residual is below tol times
+    the first one or tol times the previous one."""
+    syn, obs = _amf_pair()
+    loss = AMFLoss(dt=DT, n_gamma=7, radius=radius, n_iter=30, tol=4e-5, **_AMF_GAMMA)
+    gamma = loss.gamma(dtype=torch.float64).numpy()
+    f_got = loss.filter(_t(syn), _t(obs)).numpy()
+    steps = []
+    for k in range(syn.shape[1]):
+        dmat, h, mmat = _amf_system(syn[:, k], obs[:, k], gamma, radius, 1)
+        b = h.T @ dmat.T @ syn[:, k]
+        steps.append(_sflpf_iterations(mmat, b, 30, 4e-5))
+        # Looser than above: after about ten steps the rounding of the
+        # iteration and of the dense projection differ by about 1e-8.
+        err = [np.abs(f_got[k].reshape(-1) - h @ _krylov(mmat, b, steps[-1] + i)).max()
+               for i in (-1, 0, 1)]
+        scale = np.abs(f_got[k]).max()
+        assert err[1] < 1e-6 * scale and min(err[0], err[2]) > 1e-4 * scale, err
+    assert max(steps) < 30 and len(set(steps)) > 1, steps
+
+
+@pytest.mark.parametrize("radius,radius_gamma,n_gamma", [(3, 1, 7), (4, 2, 5)])
+def test_amf_converged_is_zhu_fomel_eq3(radius, radius_gamma, n_gamma):
+    """Many iterations and a small tol: the solution of eq. 3 itself."""
+    syn, obs = _amf_pair()
+    loss = AMFLoss(dt=DT, n_gamma=n_gamma, radius=radius, radius_gamma=radius_gamma,
+                   n_iter=2000, tol=1e-26, reduction="none", **_AMF_GAMMA)
+    gamma = loss.gamma(dtype=torch.float64).numpy()
+    f_got = loss.filter(_t(syn), _t(obs)).numpy()
+    for k in range(syn.shape[1]):
+        dmat, h, _ = _amf_system(syn[:, k], obs[:, k], gamma, radius, radius_gamma)
+        s = h @ h.T
+        lam2 = np.sum(dmat ** 2) / dmat.shape[1]                     # mean of d(t/g)^2
+        eye = np.eye(s.shape[0])
+        f = np.linalg.solve(s @ (dmat.T @ dmat - lam2 * eye) + lam2 * eye,
+                            s @ dmat.T @ syn[:, k])                  # eq. 3, S = H H^T
+        np.testing.assert_allclose(f_got[k].reshape(-1), f, rtol=0, atol=1e-9 * np.abs(f).max())
+
+
+@pytest.mark.parametrize("n_iter,tol", [(2000, 1e-26), (3, 0.0)])
+def test_amf_paper_gradient_is_zhu_fomel_eq7_eq8(n_iter, tol):
+    """Eqs. 7-8: dJ/dp = D H M^{-1} H^T (w^T w f - 2 J f) / f^T f, with M^{-1}
+    applied by the same conjugate-gradient iterations as the filter."""
+    syn, obs = _amf_pair()
+    loss = AMFLoss(dt=DT, n_gamma=7, radius=3, radius_gamma=2, n_iter=n_iter, tol=tol,
+                   gradient="paper", reduction="sum", **_AMF_GAMMA)
+    gamma = loss.gamma(dtype=torch.float64).numpy()
+    s = _t(syn).requires_grad_(True)
+    (grad,) = torch.autograd.grad(loss(s, _t(obs)), s)
+    for k in range(syn.shape[1]):
+        dmat, h, mmat = _amf_system(syn[:, k], obs[:, k], gamma, 3, 2)
+        if tol == 0.0:
+            def solve(b):
+                return _krylov(mmat, b, n_iter)
+        else:
+            def solve(b):
+                return np.linalg.solve(mmat, b)
+        f = h @ solve(h.T @ dmat.T @ syn[:, k])
+        j, w = _eq6(f, gamma)
+        want = dmat @ h @ solve(h.T @ ((w * w * f - 2.0 * j * f) / (f @ f)))   # eqs. 7-8
+        np.testing.assert_allclose(grad[0, :, k, 0].numpy(), want, rtol=0,
+                                   atol=1e-9 * np.abs(want).max())
+
+
+def test_amf_paper_gradient_is_not_the_derivative_of_the_early_stopped_value():
+    """The early-stopped filter is not linear in p, so eqs. 7-8 differ from the
+    derivative of the returned value; gradient="exact" is that derivative."""
+    syn, obs = _amf_pair()
+    kw = dict(dt=DT, n_gamma=7, radius=3, n_iter=3, tol=0.0, reduction="sum", **_AMF_GAMMA)
+    grads = {}
+    for kind in ("paper", "exact"):
+        s = _t(syn).requires_grad_(True)
+        (grads[kind],) = torch.autograd.grad(AMFLoss(gradient=kind, **kw)(s, _t(obs)), s)
+    v = torch.randn(_t(syn).shape, dtype=torch.float64, generator=torch.Generator().manual_seed(1))
+    loss = AMFLoss(**kw)
+    h = 1e-6
+    with torch.no_grad():
+        fd = float(loss(_t(syn) + h * v, _t(obs)) - loss(_t(syn) - h * v, _t(obs))) / (2 * h)
+    assert float((grads["exact"] * v).sum()) == pytest.approx(fd, rel=1e-6)
+    assert float((grads["paper"] * v).sum()) != pytest.approx(fd, rel=1e-2)
+
+
+def test_amf_default_gradient_is_the_derivative_of_the_value():
+    """Default settings (no smoothing, stopping rule of the authors' program,
+    gradient="exact") on 300-sample traces: the traces stop after 7 to 22
+    iterations and the gradient matches central differences.  Larger steps
+    can move the stop of a trace by one iteration, where J jumps (by about
+    1e-4 of J here)."""
+    t = np.arange(300) * 0.004
+
+    def ricker(t0):
+        a = (np.pi * 15.0 * (t - t0)) ** 2
+        return (1 - 2 * a) * np.exp(-a)
+
+    obs = np.stack([ricker(0.5) + 0.5 * ricker(0.8) for _ in range(12)], -1)
+    syn = np.stack([ricker(0.5 + 0.004 * k) + 0.5 * ricker(0.8 + 0.006 * k)
+                    for k in range(12)], -1)
+    loss = AMFLoss(dt=0.004, reduction="sum")
+    s = _t(syn).requires_grad_(True)
+    (grad,) = torch.autograd.grad(loss(s, _t(obs)), s)
+    v = torch.randn(s.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+    ad = float((grad * v).sum())
+    errs = []
+    with torch.no_grad():
+        for h in (1e-6, 1e-7, 1e-8):
+            fd = float(loss(_t(syn) + h * v, _t(obs)) - loss(_t(syn) - h * v, _t(obs))) / (2 * h)
+            errs.append(abs(fd - ad) / abs(ad))
+    assert min(errs) < 1e-5, errs
+
+
+def test_amf_matches_the_authors_program_on_the_paper_figure_4():
+    """Zhu & Fomel (2016), Fig. 4 at dA = 0: values of J from Madagascar sflpf
+    (niter=500, no smoothing, gamma 0.7-1.3 in 101 values, data stretched with
+    sfiwarp) and eq. 6, single precision."""
+    dts = [-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9]
+    sflpf = [0.03498792, 0.02520033, 0.01225352, 0.00912583, 0.01202002, 0.01854955,
+             0.02615914]
+    t = np.arange(700) * 0.01
+
+    def signal(shift):                                               # eq. 9, f0 = 3 Hz
+        return np.exp(-2 * (t - 3.5 - shift) ** 2) * np.cos(2 * 3.14 * 3 * (t - 3.5 - shift))
+
+    syn = np.stack([signal(d) for d in dts], -1)
+    obs = np.repeat(signal(0.0)[:, None], len(dts), 1)
+    loss = AMFLoss(dt=0.01, gamma_min=0.7, gamma_max=1.3, n_gamma=101, radius=1,
+                   n_iter=500, tol=1e-6, gradient="exact", reduction="none")
+    got = loss(_t(syn), _t(obs)).numpy()
+    np.testing.assert_allclose(got, sflpf, rtol=0, atol=1e-4 * max(sflpf))
+
+
+def test_amf_is_invariant_to_the_amplitude_of_either_trace():
+    """f scales with p and with 1/d and the stopping rule uses ratios, so J (eq. 5)
+    does not change.  Powers of two scale the arithmetic exactly; other factors
+    change the rounding, which can move the stop of a trace by one iteration and
+    J by about 1e-3 here."""
+    syn, obs = _amf_pair()
+    for kw in ({}, {"radius": 3, "radius_gamma": 2}):
+        loss = AMFLoss(dt=DT, n_gamma=11, reduction="sum", **kw)
+        ref = float(loss(_t(syn), _t(obs)))
+        assert float(loss(_t(4.0 * syn), _t(0.125 * obs))) == pytest.approx(ref, rel=1e-12)
+
+
+def test_amf_checks_its_arguments():
+    for kw in ({"gamma_min": 1.2}, {"gamma_min": 0.0}, {"n_gamma": 1}, {"radius": 0},
+               {"radius_gamma": 1.5}, {"tol": -1e-6}, {"tol": 1.0}, {"n_iter": 0},
+               {"dt": 0.0}, {"gradient": "adjoint"}, {"gradient": "paper"}):
+        with pytest.raises(ValueError):
+            AMFLoss(**kw)
+    AMFLoss(radius=3, gradient="paper")
+    AMFLoss(radius_gamma=2, gradient="paper")
 
 
 _RETAINED = dict(direction="syn", target="delta")

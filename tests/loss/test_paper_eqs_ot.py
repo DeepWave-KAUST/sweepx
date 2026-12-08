@@ -12,17 +12,20 @@ import math
 import numpy as np
 import pytest
 import scipy.optimize
+import scipy.sparse
 import scipy.stats
 import torch
 
 from sweepx.loss import (
     GSOTLoss,
     JensenShannonLoss,
+    KantorovichRubinsteinLoss,
     SinkhornLoss,
     SoftDTWLoss,
     Wasserstein1Loss,
     Wasserstein2Loss,
 )
+from sweepx.loss.kr import _SolveQ
 
 DT = 0.004
 
@@ -339,6 +342,195 @@ def test_gsot_gradient_is_eta_times_metivier2019_eq91():
 
 
 # --------------------------------------------------------------------------
+# Bounded Kantorovich-Rubinstein norm
+# --------------------------------------------------------------------------
+
+KR_DT, KR_DX = 0.5, 2.0   # unequal, so that exchanging them is detected
+
+
+def _kr_lp(r, dt, dx, c):
+    """Métivier et al. 2016, eq. 17, for one gather ``r`` of shape (nt, nr),
+    by the dual simplex method.  Returns (maximum, maximiser)."""
+    nt, nr = r.shape
+    n = nt * nr
+    idx = np.arange(n).reshape(nt, nr)
+
+    def diff(a, b):
+        m = a.size
+        rows = np.r_[np.arange(m), np.arange(m)]
+        vals = np.r_[np.ones(m), -np.ones(m)]
+        return scipy.sparse.csr_matrix(
+            (vals, (rows, np.r_[a.ravel(), b.ravel()])), shape=(m, n))
+
+    d_t = diff(idx[1:, :], idx[:-1, :])        # |phi_i,j+1 - phi_ij| <= dt
+    d_x = diff(idx[:, 1:], idx[:, :-1])        # |phi_i+1,j - phi_ij| <= dx
+    a_ub = scipy.sparse.vstack([d_t, -d_t, d_x, -d_x]).tocsr()
+    b_ub = np.r_[np.full(2 * d_t.shape[0], dt), np.full(2 * d_x.shape[0], dx)]
+    res = scipy.optimize.linprog(-(r.ravel() * dt * dx), A_ub=a_ub, b_ub=b_ub,
+                                 bounds=(-c, c), method="highs-ds")
+    assert res.status == 0, res.message
+    return -res.fun, res.x.reshape(nt, nr)
+
+
+def _kr_gather(nt, nr, shift, amp, noise, seed):
+    """Ricker wavelets with a linear moveout across nr receivers."""
+    T = (nt - 1) * KR_DT
+    f = 4.0 / T
+    g = np.stack([amp * _ricker((0.3 + 0.02 * j + shift) * T, f, nt, KR_DT)
+                  for j in range(nr)], -1)
+    return g + noise * np.random.default_rng(seed).standard_normal(g.shape)
+
+
+def _kr_pair(ns=1, nc=1, nt=40, nr=5):
+    """Canonical syn and obs; the noise on syn makes the residual nonzero
+    everywhere, so that the maximiser of eq. 17 is unique."""
+    syn = np.empty((ns, nt, nr, nc))
+    obs = np.empty_like(syn)
+    for k in range(ns * nc):
+        s, c = divmod(k, nc)
+        obs[s, :, :, c] = _kr_gather(nt, nr, 0.0, 1.0, 0.0, 0)
+        syn[s, :, :, c] = _kr_gather(nt, nr, 0.06 + 0.02 * k, 1.3, 0.05, 20 + k)
+    return torch.tensor(syn), torch.tensor(obs)
+
+
+def test_kr_is_the_maximum_of_metivier2016_eq17_per_gather():
+    """Eq. 17 for each (shot, component) gather; their sum is eq. 12."""
+    syn, obs = _kr_pair(ns=2, nc=2)
+    loss = KantorovichRubinsteinLoss(dt=KR_DT, dx=KR_DX, n_iter=1000, reduction="none")
+    got = loss(syn, obs)
+    assert got.shape == syn.shape
+    r = (syn - obs).numpy()
+    for s in range(2):
+        for c in range(2):
+            ref, _ = _kr_lp(r[s, :, :, c], KR_DT, KR_DX, 1.0)
+            assert float(got[s, :, :, c].sum()) == pytest.approx(ref, rel=1e-5)
+
+
+def test_kr_gradient_is_the_maximiser_metivier2016_eq32():
+    """The adjoint source is the maximiser times dt dx (eq. 32); it is the
+    derivative of the exact maximum (checked by differencing the simplex
+    solution, which is exact while the optimal vertex does not change)."""
+    syn, obs = _kr_pair()
+    loss = KantorovichRubinsteinLoss(dt=KR_DT, dx=KR_DX, reduction="sum")
+    s = syn.clone().requires_grad_(True)
+    (g,) = torch.autograd.grad(loss(s, obs), s)
+    torch.testing.assert_close(g, loss.potential(syn, obs) * KR_DT * KR_DX, rtol=1e-15, atol=0)
+
+    phi = KantorovichRubinsteinLoss(dt=KR_DT, dx=KR_DX, n_iter=1000).potential(syn, obs)
+    r = (syn - obs).numpy()[0, :, :, 0]
+    _, phi_star = _kr_lp(r, KR_DT, KR_DX, 1.0)
+    v = np.random.default_rng(3).standard_normal(r.shape)
+    h = 1e-4
+    fd = (_kr_lp(r + h * v, KR_DT, KR_DX, 1.0)[0]
+          - _kr_lp(r - h * v, KR_DT, KR_DX, 1.0)[0]) / (2 * h)
+    assert fd == pytest.approx(float((phi_star * v).sum()) * KR_DT * KR_DX, rel=1e-9)
+    np.testing.assert_allclose(phi.numpy()[0, :, :, 0], phi_star, rtol=0, atol=1e-6)
+
+
+def test_kr_without_the_lipschitz_constraint_is_metivier2016_eq33():
+    """Neighbour bounds much larger than 2c never bind: phi = c sign(r)
+    (eq. 33) and the misfit is c sum |r| dt dx."""
+    syn, obs = _kr_pair()
+    c, d = 0.7, 1e3
+    loss = KantorovichRubinsteinLoss(dt=d, dx=d, c=c, n_iter=300, reduction="sum")
+    r = syn - obs
+    torch.testing.assert_close(loss.potential(syn, obs), c * torch.sign(r), rtol=0, atol=1e-12)
+    assert float(loss(syn, obs)) == pytest.approx(c * float(r.abs().sum()) * d * d, rel=1e-12)
+
+
+def test_kr_of_one_balanced_trace_is_w1_metivier2016_eq5():
+    """One trace, zero-sum residual and a bound c that cannot bind: eq. 10
+    is eq. 5, the Wasserstein-1 distance, which on a line is the integral of
+    the absolute running sum of the residual."""
+    nt, dx = 60, 3.0
+    t = np.arange(nt) * KR_DT
+    r = np.exp(-((t - 10) / 2.0) ** 2) - (2.0 / 3.0) * np.exp(-((t - 16) / 3.0) ** 2)
+    r -= r.mean()
+    syn = torch.tensor(r).view(1, nt, 1, 1)
+    obs = torch.zeros_like(syn)
+    loss = KantorovichRubinsteinLoss(dt=KR_DT, dx=dx, c=KR_DT * nt, n_iter=2000, reduction="sum")
+    w1 = KR_DT * np.abs(np.cumsum(r) * KR_DT).sum() * dx
+    assert float(loss(syn, obs)) == pytest.approx(w1, rel=1e-5)
+
+
+def test_kr_is_positively_homogeneous_and_symmetric():
+    """Eq. 10 is positively homogeneous and even in the residual.  The SDMM
+    step scales with 1/max|r|, so this holds after any number of iterations."""
+    syn, obs = _kr_pair()
+    loss = KantorovichRubinsteinLoss(dt=KR_DT, dx=KR_DX)
+    ref = float(loss(syn, obs))
+    assert float(loss(3.0 * syn, 3.0 * obs)) == pytest.approx(3.0 * ref, rel=1e-10)
+    assert float(loss(obs, syn)) == ref
+
+
+def test_kr_reductions_and_one_gather_per_shot_and_component():
+    syn, obs = _kr_pair(ns=2, nc=2)
+    kw = dict(dt=KR_DT, dx=KR_DX)
+    each = KantorovichRubinsteinLoss(reduction="none", **kw)(syn, obs)
+    total = KantorovichRubinsteinLoss(reduction="sum", **kw)(syn, obs)
+    mean = KantorovichRubinsteinLoss(**kw)(syn, obs)
+    assert float(total) == pytest.approx(float(each.sum()), rel=1e-14)
+    assert float(mean) == pytest.approx(float(total) / syn.numel(), rel=1e-14)
+    for s in range(2):
+        for c in range(2):
+            one = KantorovichRubinsteinLoss(reduction="sum", **kw)(
+                syn[s:s + 1, :, :, c:c + 1], obs[s:s + 1, :, :, c:c + 1])
+            assert float(one) == pytest.approx(float(each[s, :, :, c].sum()), rel=1e-10)
+
+
+def test_kr_masked_traces_keep_their_place_in_the_gather():
+    """A trace masked everywhere stays in the gather with zero residual.  At
+    the end of the spread this leaves the maximum of eq. 17 unchanged (the
+    potential can be continued flat); inside the spread the two neighbours
+    stay 2 dx apart."""
+    syn, obs = _kr_pair(nr=6)
+    r = (syn - obs).numpy()[0, :, :, 0]
+    kw = dict(dt=KR_DT, dx=KR_DX, n_iter=1000, reduction="sum")
+
+    end = torch.ones_like(obs)
+    end[:, :, 4:] = 0
+    r_end = r.copy()
+    r_end[:, 4:] = 0
+    lp_rest = _kr_lp(r[:, :4], KR_DT, KR_DX, 1.0)[0]
+    assert _kr_lp(r_end, KR_DT, KR_DX, 1.0)[0] == pytest.approx(lp_rest, rel=1e-12)
+    got = KantorovichRubinsteinLoss(mask=end, **kw)(syn, obs)
+    assert float(got) == pytest.approx(lp_rest, rel=1e-5)
+
+    gap = torch.ones_like(obs)
+    gap[:, :, 2] = 0
+    r_gap = r.copy()
+    r_gap[:, 2] = 0
+    got = KantorovichRubinsteinLoss(mask=gap, **kw)(syn, obs)
+    assert float(got) == pytest.approx(_kr_lp(r_gap, KR_DT, KR_DX, 1.0)[0], rel=1e-5)
+
+
+@pytest.mark.parametrize("nt,nr", [(9, 6), (8, 7), (1, 5), (6, 1)])
+def test_kr_linear_systems_are_metivier2016_eq_c6(nt, nr):
+    """(I + L_t / dt^2 + L_x / dx^2) x = b, with L the Neumann Laplacian,
+    solved exactly by the DCT."""
+    dt, dx = 0.3, 1.7
+
+    def lap(n, h):
+        d = np.diff(np.eye(n), axis=0)          # forward differences
+        return d.T @ d / h ** 2
+
+    q = (np.eye(nt * nr) + np.kron(lap(nt, dt), np.eye(nr))
+         + np.kron(np.eye(nt), lap(nr, dx)))
+    b = np.random.default_rng(0).standard_normal((2, nt, nr))
+    bt = torch.tensor(b)
+    x = _SolveQ(nt, nr, dt, dx, bt)(bt).numpy()
+    ref = np.linalg.solve(q, b.reshape(2, -1).T).T
+    np.testing.assert_allclose(x.reshape(2, -1), ref, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("kw", [dict(dt=0.0), dict(dx=-1.0), dict(c=0.0),
+                                dict(step=0.0), dict(n_iter=0), dict(n_iter=2.5)])
+def test_kr_rejects_bad_arguments(kw):
+    with pytest.raises(ValueError):
+        KantorovichRubinsteinLoss(**kw)
+
+
+# --------------------------------------------------------------------------
 # Jensen-Shannon
 # --------------------------------------------------------------------------
 
@@ -393,6 +585,50 @@ def test_jsd_maximum_is_half_of_two_log_two():
     assert float(got) == pytest.approx(math.log(2.0), rel=1e-12)
 
 
+def _yan_eq4(s, shift=1.1):
+    # Yan et al. 2024, eq. 4 (JSD row): (s / max|s| + 1.1) / <s / max|s| + 1.1>
+    u = s / np.max(np.abs(s)) + shift
+    return u / np.sum(u)
+
+
+def _yan_eq3(p, d):
+    # Yan et al. 2024, eq. 3: 1/2 <P ln(2P / (P + D)) + D ln(2D / (P + D))>
+    return 0.5 * np.sum(p * np.log(2 * p / (p + d)) + d * np.log(2 * d / (p + d)))
+
+
+@pytest.mark.parametrize("shift", [None, 1.0, 3.0])
+def test_jsd_peak_linear_is_yan_eq3_on_yan_eq4_distributions(shift):
+    """Yan et al. (2024), eqs. 3 and 4, with each trace scaled by its own peak.
+    The traces are scaled differently so that a common constant would differ."""
+    nt = 64
+    syn, obs = _pair(nt)
+    syn = syn * np.linspace(0.2, 5.0, syn.shape[1])[None, :]
+    expected = [_yan_eq3(_yan_eq4(syn[:, k], 1.1 if shift is None else shift),
+                         _yan_eq4(obs[:, k], 1.1 if shift is None else shift))
+                for k in range(syn.shape[1])]
+    got = JensenShannonLoss(positive="peak_linear", c=shift,
+                            reduction="none")(_t(syn), _t(obs))
+    np.testing.assert_allclose(got.numpy().ravel(), expected, rtol=1e-10)
+
+
+def test_jsd_peak_linear_ignores_the_amplitude_of_each_trace():
+    """After the per-trace peak scaling of Yan et al. (2024, eq. 4) the loss
+    does not change when a trace is multiplied by a positive factor."""
+    syn, obs = _pair(64)
+    loss = JensenShannonLoss(positive="peak_linear", reduction="none")
+    a = loss(_t(syn), _t(obs)).numpy()
+    b = loss(_t(syn * np.array([0.01, 7.0, 300.0])[None, :syn.shape[1]]),
+             _t(obs)).numpy()
+    np.testing.assert_allclose(a, b, rtol=1e-12)
+
+
+def test_jsd_rejects_c_that_is_not_used_and_c_below_one_for_peak_linear():
+    with pytest.raises(ValueError, match="only by"):
+        JensenShannonLoss(positive="square", c=1.5)
+    with pytest.raises(ValueError, match="c >= 1"):
+        JensenShannonLoss(positive="peak_linear", c=0.5)
+
+
 # --------------------------------------------------------------------------
 # Soft-DTW
 # --------------------------------------------------------------------------
@@ -441,7 +677,7 @@ def _alignment_costs(delta):
 @pytest.mark.parametrize("gamma", [0.05, 1.0])
 def test_soft_dtw_is_cuturi_blondel_algorithm1(gamma):
     """dtw_gamma from the forward recursion of Cuturi & Blondel 2017,
-    algorithm 1 (Chen et al. 2022, eq. 5)."""
+    algorithm 1 (Chen et al. 2022, eq. 6)."""
     nt = 24
     syn, obs = _pair(nt)
     expected = [_cuturi_blondel_alg1(syn[:, k], obs[:, k], gamma)
@@ -453,7 +689,7 @@ def test_soft_dtw_is_cuturi_blondel_algorithm1(gamma):
 
 def test_soft_dtw_is_soft_min_over_all_alignments_cuturi_blondel_sec2_1():
     """dtw_gamma = min^gamma {<A, Delta>, A in A_{n,m}} (Cuturi & Blondel
-    2017, section 2.1; Chen et al. 2022, eq. 2), by listing every alignment."""
+    2017, section 2.1; Chen et al. 2022, eq. 3), by listing every alignment."""
     nt, gamma = 6, 0.3
     syn, obs = _pair(nt)
     expected = []
@@ -496,3 +732,15 @@ def test_soft_dtw_default_matches_docstring_formula():
     # The divergence is a small difference of three values of order
     # -gamma log(number of alignments), hence 1e-8.
     np.testing.assert_allclose(got.numpy().ravel(), expected, rtol=1e-8)
+
+
+@pytest.mark.parametrize("gamma", [0.1, 1.0])
+def test_soft_dtw_divergence_is_zero_and_stationary_at_x_equal_y_blondel_prop4(gamma):
+    """Blondel, Mensch & Vert (2021), section 3 and Proposition 4: D(x, x) = 0,
+    and x = y is a stationary point under the squared Euclidean cost."""
+    syn, _ = _pair(24)
+    x = _t(syn).requires_grad_(True)
+    val = SoftDTWLoss(gamma=gamma, reduction="sum")(x, _t(syn))
+    val.backward()
+    assert abs(val.item()) < 1e-10
+    np.testing.assert_allclose(x.grad.numpy(), 0.0, atol=1e-10)

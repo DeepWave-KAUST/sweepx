@@ -48,13 +48,21 @@ Differences from the paper
 * The mask is applied as a mute to both data sets before :math:`Q` is
   formed; traces that are masked everywhere are left out.
 * The paper refers to Liu et al. (2011) and Chauris et al. (2012) for the
-  method.  Not checked against these original papers.
+  method.  Neither paper is in the reference library; the implementation
+  is not checked against them.
 
 References
 ----------
+* Chauris, H., Donno, D. & Calandra, H. (2012). *Velocity estimation with
+  the normalized integration method.*  74th EAGE Conference & Exhibition,
+  W020.  doi:10.3997/2214-4609.20148721
 * Donno, D., Chauris, H. & Calandra, H. (2013). *Estimating the
   background velocity model with the normalized integration method.*
   75th EAGE Conference & Exhibition.  doi:10.3997/2214-4609.20130411
+* Liu, J., Chauris, H. & Calandra, H. (2011). *The normalized integration
+  method - an alternative to full waveform inversion?*  Near Surface 2011,
+  17th EAGE European Meeting of Environmental and Engineering Geophysics,
+  B07.  doi:10.3997/2214-4609.20144373
 """
 
 from __future__ import annotations

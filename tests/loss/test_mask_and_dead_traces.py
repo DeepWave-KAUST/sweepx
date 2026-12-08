@@ -4,6 +4,9 @@ Contract checked here:
 
 * ``mask`` mutes both ``syn`` and ``obs`` before the misfit is evaluated and a
   trace whose mask is zero everywhere contributes nothing;
+* a mask may be given in the inputs' own layout, full or broadcastable, or in
+  the canonical layout, and ``"mean"`` divides by the sum of the mask after
+  broadcasting;
 * an all-zero synthetic trace never produces a non-finite gradient;
 * ``syn`` and ``obs`` of different shape raise ``ValueError``.
 """
@@ -32,6 +35,11 @@ POINTWISE = {
     "TraceNormalizedL2Loss",
     "GlobalCorrelationLoss",
 }
+# Losses solved iteratively over the whole gather: a masked trace keeps its
+# place with zero residual, which changes the iterates, so the masked value
+# equals the value on the remaining traces only at convergence (checked
+# against the exact optimum in test_paper_eqs_ot.py).
+WHOLE_GATHER_ITERATIVE = {"KantorovichRubinsteinLoss"}
 
 
 def _ricker(t0: float, f: float = 12.0) -> torch.Tensor:
@@ -59,6 +67,9 @@ def _make(name: str, **kw):
         # The record is short and cuts the wavelets, which flips the sign of
         # some Laplace transforms; the default raises for such pairs.
         kw.setdefault("opposite_sign", "exclude")
+    if name == "DampedDeconvolutionLoss":
+        # 64 samples at 4 ms: bins every 3.9 Hz, above the default 3 Hz band.
+        kw.setdefault("f_max", 40.0)
     if name == "LocalTraveltimeLoss":
         kw.setdefault("window", 5.0)  # no default window or lag range
         kw.setdefault("max_lag", 10)
@@ -85,9 +96,10 @@ def test_masked_traces_do_not_contribute(name, data):
     syn, obs = data
     m = torch.ones_like(obs)
     m[:, :, 2:] = 0
-    masked = _make(name, mask=m, reduction="sum")(syn, obs)
-    subset = _make(name, reduction="sum")(syn[:, :, :2], obs[:, :, :2])
-    assert float(masked) == pytest.approx(float(subset), rel=1e-9, abs=1e-12)
+    if name not in WHOLE_GATHER_ITERATIVE:
+        masked = _make(name, mask=m, reduction="sum")(syn, obs)
+        subset = _make(name, reduction="sum")(syn[:, :, :2], obs[:, :, :2])
+        assert float(masked) == pytest.approx(float(subset), rel=1e-9, abs=1e-12)
     syn_g = syn.clone().requires_grad_(True)
     (g,) = torch.autograd.grad(_make(name, mask=m)(syn_g, obs), syn_g)
     assert torch.isfinite(g).all()
@@ -123,3 +135,29 @@ def test_shape_mismatch_raises(name, data):
     syn, obs = data
     with pytest.raises(ValueError):
         _make(name)(syn[:, :, :1], obs)
+
+
+@pytest.mark.parametrize("name", LOSSES)
+def test_mask_in_the_layout_of_2d_inputs(name, data):
+    syn, obs = data
+    m = torch.ones_like(obs)
+    m[:, :, 2:] = 0
+    s2, o2 = syn[0, :, :, 0], obs[0, :, :, 0]
+    # full (nt, nrec) mask, (1, nrec) mask broadcast along time, canonical mask
+    masks = (m[0, :, :, 0], m[0, :1, :, 0], m)
+    for reduction in ("mean", "sum"):
+        ref = _make(name, mask=m, reduction=reduction)(syn, obs)
+        for mask in masks:
+            val = _make(name, mask=mask, reduction=reduction)(s2, o2)
+            assert float(val) == pytest.approx(float(ref), rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.parametrize("name", sorted(POINTWISE))
+def test_mean_with_a_broadcast_mask_divides_by_the_broadcast_sum(name):
+    syn = torch.cat([0.9 * _gather(0.012)] * 3)
+    obs = torch.cat([_gather(0.0)] * 3)
+    m = torch.ones(1, NT, 1, 1, dtype=obs.dtype)
+    m[:, NT // 2:] = 0
+    val = _make(name, mask=m)(syn, obs)
+    ref = _make(name, mask=torch.broadcast_to(m, obs.shape).clone())(syn, obs)
+    assert float(val) == pytest.approx(float(ref), rel=1e-12, abs=1e-15)

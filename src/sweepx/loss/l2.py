@@ -7,7 +7,7 @@ layout ``(nshots, nt, nreceivers, nchannel)``) the misfit is
 
     \\mathcal{J}_{L_2}(m) = \\tfrac{1}{2} \\sum_{s,t,r,c} r[s,t,r,c]^2 .
 
-This is the data term of the functional of Tarantola (1984, eq. 10),
+This is the data term of the functional of Tarantola (1984, eq. 12),
 
 .. math::
 
@@ -22,7 +22,7 @@ Differences from the paper
 --------------------------
 * The default ``reduction="mean"`` divides the sum by the number of samples
   (by the sum of the mask when a mask is given).  ``reduction="sum"`` with
-  ``half=True`` gives the data term of Tarantola (1984, eq. 10) with
+  ``half=True`` gives the data term of Tarantola (1984, eq. 12) with
   :math:`C_p = I`.
 * There is no data covariance :math:`C_p` (no :math:`\\sigma` of Crase et al.
   1990, eq. 2) and no model term :math:`[m_0 - m]^{*} C_m^{-1} [m_0 - m]`.
@@ -56,13 +56,16 @@ from .base import BaseFWILoss
 
 
 class L2Loss(BaseFWILoss):
-    """Least-squares misfit (Tarantola 1984, eq. 10, data term with unit covariance).
+    """Least-squares misfit (Tarantola 1984, eq. 12, data term with unit covariance).
 
     Parameters
     ----------
     reduction
-        ``"mean"`` (default), ``"sum"`` or ``"none"``.  ``"sum"`` gives the
-        sum of eq. 10; ``"mean"`` divides it by the number of samples.
+        ``"mean"`` (default), ``"sum"`` or ``"none"``.  ``"sum"`` returns the
+        data term of :math:`S` in eq. 12 with :math:`C_p = I` when
+        ``half=True`` (default), and that of :math:`2S` when ``half=False``.
+        ``"mean"`` divides the sum by the number of samples, or by the sum of
+        the mask when a mask is given.
     half
         If ``True`` (default) the sample misfit is :math:`\\tfrac{1}{2} r^2`,
         so that the gradient with respect to :math:`d_{\\text{syn}}` is the
@@ -83,7 +86,7 @@ class L2Loss(BaseFWILoss):
 
     def _pointwise(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         r = syn - obs
-        # Tarantola 1984, eq. 10 (data term, C_p = I)
+        # Tarantola 1984, eq. 12 (data term, C_p = I)
         m = r * r
         if self.half:
             # S rather than 2S

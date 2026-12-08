@@ -112,7 +112,12 @@ Differences from the paper
   default ``1e-9``) or after ``max_iter`` sweeps (default 2000), with a
   warning in the second case.  Feydy et al. (2019) monitor the L1 norm of the
   updates; Cuturi (2013), algorithm 1, iterates the scaling vectors of
-  :math:`K = e^{-\\lambda M}` until they stop changing.
+  :math:`K = e^{-\\lambda M}` until they stop changing.  There is no
+  :math:`\\varepsilon`-scaling (Schmitzer 2019, Algorithm 3).  When a
+  distribution has separated events with near-zero mass between them, the
+  share of mass between the events converges slowly: for two Gaussians 0.4
+  trace lengths apart, ``epsilon=1e-2`` leaves a relative error of
+  :math:`3 \\times 10^{-4}` after 2000 sweeps, with the warning.
 * The time axis is normalised to :math:`[0, 1]`, so ``epsilon`` is
   dimensionless (relative to the squared trace duration) and does not depend
   on ``dt`` or on the trace length.  The result is rescaled to squared time
@@ -251,8 +256,13 @@ class SinkhornLoss(BaseFWILoss):
     ----------
     epsilon
         Entropic regularisation relative to the squared trace duration.
-        ``sqrt(epsilon)`` is the blur, as a fraction of the trace length,
-        below which time shifts are not resolved.
+        ``sqrt(epsilon)`` is the blur, as a fraction of the trace length:
+        differences in the shape of the distributions below it are smoothed
+        out.  With ``positive="square"`` or ``"abs"``, the divergence of a
+        shifted isolated event is the squared shift for any ``epsilon``.
+        With ``"linear"`` or ``"exp"``, whose transformed traces keep a
+        constant background, shifts smaller than the blur give values well
+        below :math:`W_2^2`.
     max_iter
         Maximum number of Sinkhorn sweeps.
     tol

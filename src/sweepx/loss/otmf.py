@@ -1,4 +1,5 @@
-r"""Optimal transport of the matching filter (OTMF), Sun & Alkhalifah (2019).
+r"""Optimal transport of the matching filter (OTMF), Sun & Alkhalifah (2019b),
+with the stereo regulariser of Sun & Alkhalifah (2019c).
 
 Sun & Alkhalifah (2019b) define a matching filter :math:`w` between the
 measured data :math:`d` and the predicted data :math:`p`,
@@ -91,6 +92,20 @@ Options
 * ``order=1``: :math:`\sum_i |\tau_i - \Delta^{-1}(\tilde W_i)|\, \tilde w_i`
   (:math:`W_1` with the same monotone map).
 * ``positive``: transform that makes the filter non-negative.
+* ``stereo = l > 0``: stereo OTMF (Sun & Alkhalifah 2019c).  Each trace
+  :math:`x_i` also pays :math:`l` times the Wasserstein distance between
+  its normalised filter and that of the next receiver,
+
+  .. math::
+
+      J_{\mathrm{SOTMF}} = \sum_{x_i} \Bigl[W_2^2\bigl(\tilde w(t, x_i),
+          \delta(t)\bigr) + l\,W_2^2\bigl(\tilde w(t, x_i),
+          \tilde w(t, x_{i+1})\bigr)\Bigr]
+      \quad\text{(2019c, eqs. 6-7)},
+
+  with the second distance evaluated like eq. 11, the neighbour's filter
+  in place of the target.  The paper approximates the delta by a Gaussian
+  of small standard deviation (2019c, text after eq. 4): ``target="gaussian"``.
 
 Differences from the paper
 --------------------------
@@ -130,10 +145,14 @@ Differences from the paper
 * ``reduction="mean"`` (default) averages the per-trace values.
 * ``mask`` is applied as a mute to both traces before the filter is
   computed; traces that are masked everywhere are left out.
-* The stereo regulariser of Sun & Alkhalifah (2019c) is not implemented.
+* ``stereo``: neighbours are taken along the receiver axis of each shot
+  and component (``x_i`` of the paper, "space (offset) direction"); the last
+  receiver of a line has no neighbour term, and a pair that contains a
+  trace masked everywhere is left out.  With ``order=1`` both terms are
+  :math:`W_1`.  The paper gives no value for :math:`l`.
 
-Equation numbers follow the KAUST repository post-prints of Sun & Alkhalifah
-(2019a, 2019b).
+Equation numbers are those of the published versions of Sun & Alkhalifah
+(2019a, 2019b, 2019c).
 
 References
 ----------
@@ -143,7 +162,7 @@ References
   to a preconditioned data matching function for robust waveform inversion.*
   **Geophysics** 84 (6), R923-R945. doi:10.1190/geo2018-0413.1
 * Sun, B. & Alkhalifah, T. (2019c). *Stereo optimal transport of the matching
-  filter.* SEG Tech. Progr. Expanded Abstracts, pp. 1505-1509.
+  filter.* SEG Tech. Progr. Expanded Abstracts, pp. 1285-1289.
   doi:10.1190/segam2019-3199662.1
 * Warner, M. & Guasch, L. (2016). *Adaptive waveform inversion: Theory.*
   **Geophysics** 81 (6), R429-R445. doi:10.1190/geo2015-0387.1
@@ -154,7 +173,7 @@ from __future__ import annotations
 import torch
 
 from ._utils import normalize_density, positive_transform
-from .base import BaseFWILoss
+from .base import BaseFWILoss, to_canonical
 
 
 def _quantile_map(
@@ -216,6 +235,10 @@ class OTMFLoss(BaseFWILoss):
     sigma
         Standard deviation in seconds of the Gaussian target; required for,
         and only used with, ``target="gaussian"``.
+    stereo
+        Weight :math:`l` of the stereo term of Sun & Alkhalifah (2019c,
+        eq. 7), the distance between the filters of neighbouring receivers.
+        Default 0 (OTMF).
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute to both
         data sets; traces that are masked everywhere are left out.
@@ -231,6 +254,7 @@ class OTMFLoss(BaseFWILoss):
         direction: str = "obs",
         target: str = "bandlimited",
         sigma: "float | None" = None,
+        stereo: float = 0.0,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:
@@ -258,6 +282,8 @@ class OTMFLoss(BaseFWILoss):
                 raise ValueError(f"sigma must be > 0, got {sigma}")
         elif sigma is not None:
             raise ValueError("sigma is only used with target='gaussian'")
+        if not stereo >= 0:
+            raise ValueError(f"stereo must be >= 0, got {stereo}")
         self.dt = float(dt)
         self.epsilon = float(epsilon)
         self.positive = positive
@@ -266,6 +292,7 @@ class OTMFLoss(BaseFWILoss):
         self.direction = direction
         self.target = target
         self.sigma = float(sigma) if sigma is not None else None
+        self.stereo = float(stereo)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         s, o, _index, _ntr = self._live_traces(syn, obs)
@@ -312,13 +339,39 @@ class OTMFLoss(BaseFWILoss):
         else:
             per_trace = (dist * wp).sum(dim=-1)               # not in the paper
 
+        if self.stereo > 0:
+            i, j = self._neighbours(syn, _index, _ntr)
+            if i.numel() > 0:
+                # Sun & Alkhalifah (2019c), eq. 6: W2^2 between the filters of
+                # receivers x_i and x_{i+1}, discretised like eq. 11.
+                wi, wj = wp.index_select(0, i), wp.index_select(0, j)
+                d_ij = (lag - _quantile_map(wi, wj, lag, self.dt)).abs()
+                pair = ((d_ij * d_ij if self.order == 2 else d_ij) * wi).sum(dim=-1)
+                per_trace = per_trace.index_add(0, i, self.stereo * pair)   # eq. 7
+
         return self._reduce_traces(per_trace, _index, _ntr)
+
+    @staticmethod
+    def _neighbours(syn, index, ntr):
+        """Rows (i, j) of the kept traces where j is the next receiver of i."""
+        _, _, nr, nc = to_canonical(syn)[0].shape
+        k = torch.arange(ntr, device=syn.device)          # flattened (shot, rec, comp)
+        has_next = (k // nc) % nr < nr - 1
+        if index is None:
+            i = k[has_next]
+            return i, i + nc
+        row = torch.full((ntr,), -1, dtype=torch.long, device=syn.device)
+        row[index] = torch.arange(index.numel(), device=syn.device)
+        ki = index[has_next[index]]                       # kept traces with a next receiver
+        rj = row[ki + nc]
+        ok = rj >= 0                                      # next receiver kept as well
+        return row[ki][ok], rj[ok]
 
     def extra_repr(self) -> str:  # pragma: no cover - cosmetic
         return (f"dt={self.dt}, epsilon={self.epsilon}, "
                 f"direction={self.direction!r}, target={self.target!r}, "
                 f"positive={self.positive!r}, order={self.order}, "
-                f"reduction={self.reduction!r}")
+                f"stereo={self.stereo}, reduction={self.reduction!r}")
 
 
 def otmf_loss(
@@ -332,11 +385,13 @@ def otmf_loss(
     direction: str = "obs",
     target: str = "bandlimited",
     sigma: "float | None" = None,
+    stereo: float = 0.0,
     reduction: str = "mean",
 ) -> torch.Tensor:
     return OTMFLoss(
         dt=dt, epsilon=epsilon, positive=positive, c=c, order=order,
-        direction=direction, target=target, sigma=sigma, reduction=reduction,
+        direction=direction, target=target, sigma=sigma, stereo=stereo,
+        reduction=reduction,
     )(syn, obs)
 
 

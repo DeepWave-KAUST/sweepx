@@ -119,7 +119,7 @@ except ImportError:                                                   # pragma: 
 
 
 def _solve_assignment(cost: torch.Tensor) -> torch.Tensor:
-    """Hungarian solver wrapping ``scipy.optimize.linear_sum_assignment``.
+    """Exact linear assignment (``scipy.optimize.linear_sum_assignment``, a modified Jonker-Volgenant algorithm).
 
     Parameters
     ----------

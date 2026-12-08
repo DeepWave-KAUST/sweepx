@@ -94,13 +94,15 @@ class BaseFWILoss(nn.Module):
         How to reduce the elementwise misfit to a scalar.  One of ``"mean"``,
         ``"sum"`` or ``"none"`` (return the un-reduced tensor).
     mask
-        Optional float / bool tensor broadcastable to the inputs.  For
-        sample-wise losses, elements where the mask is ``0`` / ``False`` are
-        excluded from the reduction.  For losses that act on whole traces
-        (correlation, matching filter, optimal transport, frequency domain,
-        ...) the mask is applied as a mute to both ``syn`` and ``obs`` before
-        the misfit is evaluated, and a trace whose mask is zero everywhere is
-        left out of the reduction.
+        Optional float / bool tensor broadcastable to the inputs, in their
+        own layout or in the canonical layout.  For sample-wise losses,
+        elements where the mask is ``0`` / ``False`` are excluded from the
+        reduction, and ``"mean"`` divides by the sum of the mask broadcast to
+        the inputs.  For losses that act on whole traces (correlation,
+        matching filter, optimal transport, frequency domain, ...) the mask is
+        applied as a mute to both ``syn`` and ``obs`` before the misfit is
+        evaluated, and a trace whose mask is zero everywhere is left out of
+        the reduction.
     """
 
     def __init__(
@@ -141,12 +143,42 @@ class BaseFWILoss(nn.Module):
             )
 
         misfit = self._pointwise(syn_c, obs_c)
-        return self._reduce(misfit)
+        mask = None
+        if self.mask is not None:
+            mask = self._canonical_mask(tuple(syn.shape), misfit)
+        return self._reduce(misfit, mask)
 
     # -- helpers -------------------------------------------------------------
-    def _reduce(self, misfit: torch.Tensor) -> torch.Tensor:
-        if self.mask is not None:
-            mask = self.mask.to(misfit.dtype).to(misfit.device)
+    def _canonical_mask(
+        self, input_shape: Tuple[int, ...], like: torch.Tensor
+    ) -> torch.Tensor:
+        """Return ``mask`` broadcast to the canonical tensor ``like``.
+
+        ``input_shape`` is the shape of ``syn`` as passed to ``forward``.  A
+        mask with no more dimensions than the inputs is broadcast to the
+        inputs in their own layout and then put in the canonical layout; a
+        mask with more dimensions is taken to be in the canonical layout.
+        """
+        mask = self.mask.to(dtype=like.dtype, device=like.device)
+        if mask.ndim <= len(input_shape):
+            mask, _ = to_canonical(torch.broadcast_to(mask, input_shape))
+        return torch.broadcast_to(mask, like.shape)
+
+    def _reduce(
+        self, misfit: torch.Tensor, mask: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        """Apply ``reduction`` to the canonical element-wise ``misfit``.
+
+        ``mask`` is the mask in the canonical layout (see
+        :meth:`_canonical_mask`).  When it is not given, ``self.mask`` must
+        broadcast against the canonical ``misfit``.
+        """
+        if mask is None and self.mask is not None:
+            mask = torch.broadcast_to(
+                self.mask.to(dtype=misfit.dtype, device=misfit.device),
+                misfit.shape,
+            )
+        if mask is not None:
             misfit = misfit * mask
             if self.reduction == "mean":
                 denom = mask.sum().clamp(min=1.0)
@@ -178,10 +210,7 @@ class BaseFWILoss(nn.Module):
             )
         if self.mask is None:
             return syn_c, obs_c, None
-        mask = torch.broadcast_to(
-            self.mask.to(dtype=syn_c.dtype, device=syn_c.device), syn.shape
-        )
-        mask, _ = to_canonical(mask)
+        mask = self._canonical_mask(tuple(syn.shape), syn_c)
         keep = (mask != 0).any(dim=-3)
         return syn_c * mask, obs_c * mask, keep
 

@@ -18,6 +18,7 @@ e.g. ``from sweepx.loss import L2Loss``.
 
 from __future__ import annotations
 
+from .amf import AMFLoss, amf_loss
 from .awi import AWILoss, awi_loss
 from .base import BaseFWILoss
 from .correlation import (
@@ -26,6 +27,7 @@ from .correlation import (
     global_correlation_loss,
     trace_normalized_l2_loss,
 )
+from .damped_deconvolution import DampedDeconvolutionLoss, damped_deconvolution_loss
 from .deconvolution import DeconvolutionLoss, deconvolution_loss
 from .envelope import EnvelopeLoss, envelope_loss
 from .exponentiated_phase import (
@@ -58,9 +60,15 @@ from .inst_phase import (
     instantaneous_phase_loss,
 )
 from .jsd import JensenShannonLoss, jensen_shannon_loss
+from .kr import KantorovichRubinsteinLoss, kantorovich_rubinstein_loss
 from .l1 import L1Loss, l1_loss
 from .l2 import L2Loss, l2_loss
-from .local_similarity import LocalSimilarityLoss, local_similarity_loss
+from .local_similarity import (
+    LocalSimilarityLoss,
+    ShapingLocalSimilarityLoss,
+    local_similarity_loss,
+    shaping_local_similarity_loss,
+)
 from .local_traveltime import LocalTraveltimeLoss, local_traveltime_loss
 from .nim import NIMLoss, nim_loss
 from .otmf import OTMFLoss, otmf_loss
@@ -88,10 +96,12 @@ from .w1 import Wasserstein1Loss, w1_loss
 from .w2 import Wasserstein2Loss, w2_loss
 
 __all__ = [
+    "AMFLoss",
     "AWILoss",
     "BaseFWILoss",
     "CauchyLoss",
     "CrossCorrelationTraveltimeLoss",
+    "DampedDeconvolutionLoss",
     "DampedL2Loss",
     "DeconvolutionLoss",
     "EnvelopeLoss",
@@ -100,13 +110,14 @@ __all__ = [
     "FrequencyAmplitudeLoss",
     "FrequencyDomainL2Loss",
     "FrequencyPhaseLoss",
-    "GSOTLoss",
     "GemanMcClureLoss",
     "GlobalCorrelationLoss",
+    "GSOTLoss",
     "HuberLoss",
     "HybridL1L2Loss",
     "InstantaneousPhaseLoss",
     "JensenShannonLoss",
+    "KantorovichRubinsteinLoss",
     "L1Loss",
     "L2Loss",
     "LaplaceL2Loss",
@@ -118,6 +129,7 @@ __all__ = [
     "NIMLoss",
     "OTMFLoss",
     "PseudoHuberLoss",
+    "ShapingLocalSimilarityLoss",
     "SinkhornLoss",
     "SoftDTWLoss",
     "StudentTLoss",
@@ -126,9 +138,11 @@ __all__ = [
     "TukeyLoss",
     "Wasserstein1Loss",
     "Wasserstein2Loss",
+    "amf_loss",
     "awi_loss",
     "cauchy_loss",
     "cross_correlation_traveltime_loss",
+    "damped_deconvolution_loss",
     "damped_l2_loss",
     "deconvolution_loss",
     "envelope_loss",
@@ -144,6 +158,7 @@ __all__ = [
     "hybrid_l1l2_loss",
     "instantaneous_phase_loss",
     "jensen_shannon_loss",
+    "kantorovich_rubinstein_loss",
     "l1_loss",
     "l2_loss",
     "laplace_l2_loss",
@@ -154,6 +169,7 @@ __all__ = [
     "nim_loss",
     "otmf_loss",
     "pseudo_huber_loss",
+    "shaping_local_similarity_loss",
     "shin_min_log_loss",
     "sinkhorn_loss",
     "soft_dtw_loss",

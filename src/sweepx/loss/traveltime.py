@@ -175,8 +175,8 @@ References
   for adjoint full waveform inversion in seismology.* **Geophys. J. Int.**
   235 (3), 2794-2827. doi:10.1093/gji/ggad372
 * Marquering, H., Dahlen, F. A. & Nolet, G. (1999). *Three-dimensional
-  sensitivity kernels for finite-frequency traveltimes.*
-  Geophys. J. Int. 137 (3), 805-815.
+  sensitivity kernels for finite-frequency traveltimes: the banana-doughnut
+  paradox.*  Geophys. J. Int. 137 (3), 805-815.
   doi:10.1046/j.1365-246x.1999.00837.x
 * Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024).
   *Differentiable Traveltime Misfit for Wave-Equation Tomography.*

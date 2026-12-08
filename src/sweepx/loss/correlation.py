@@ -22,8 +22,9 @@ trace per shot, receiver and component.
    is the normalised zero-lag cross-correlation that Routh et al. sum over
    receivers and maximise.
 
-   The name "global correlation norm" is that of Choi & Alkhalifah (2012).
-   Not checked against the original paper.
+   With ``offset_one=False`` the sum over traces is the objective function
+   :math:`E = \\sum_{i,j} -\\hat u_{i,j}\\cdot\\hat d_{i,j}` of Choi &
+   Alkhalifah (2012, eq. 4), who call it the global correlation norm.
 
 2. **Trace-normalised L2**, :class:`TraceNormalizedL2Loss`:
 
@@ -31,8 +32,9 @@ trace per shot, receiver and component.
        \\mathcal{J}_{\\text{nL2}} = \\tfrac{1}{2}\\!\\sum_{\\text{trace}}
             \\sum_t \\bigl(\\hat d_{\\mathrm{syn}}(t) - \\hat d_{\\mathrm{obs}}(t)\\bigr)^2 .
 
-   This form is attributed to Choi & Alkhalifah (2012).  Not checked against
-   the original paper.  Because :math:`\\|\\hat d\\|_2 = 1`, the per-trace value
+   This is :math:`\\tfrac12` of :math:`E = \\sum_{i,j}\\|\\hat u_{i,j} - \\hat d_{i,j}\\|^2`
+   of Choi & Alkhalifah (2012, eq. 6), who show that it differs from their
+   eq. 4 by a constant.  Because :math:`\\|\\hat d\\|_2 = 1`, the per-trace value
    equals :math:`1 - \\langle\\hat d_{\\mathrm{syn}}, \\hat d_{\\mathrm{obs}}\\rangle`,
    i.e. Gao et al. (2023, eq. 37), so with ``reduction="sum"`` the two losses
    of this module have the same value and gradient on traces that are not
@@ -167,8 +169,9 @@ class GlobalCorrelationLoss(BaseFWILoss):
         if self.mask is not None:
             # If the user supplied a sample-level mask, collapse it to a
             # per-trace weight by max(|mask|) along time so dead traces are 0.
-            mask = self.mask.to(syn_c.dtype).to(syn_c.device)
-            mask, _ = flatten_traces(mask.expand_as(syn_c))
+            mask, _ = flatten_traces(
+                self._canonical_mask(tuple(syn.shape), syn_c)
+            )
             w = mask.abs().amax(dim=-1)                 # (N,)
             num = (per_trace * w).sum()
             if self.reduction == "mean":
@@ -188,8 +191,8 @@ class TraceNormalizedL2Loss(BaseFWILoss):
     """Trace-by-trace amplitude-normalised L2 misfit.
 
     Returns :math:`\\tfrac12(\\hat d_s - \\hat d_o)^2` per sample, with
-    :math:`\\hat d = d/\\|d\\|_2` per trace.  The form is attributed to Choi &
-    Alkhalifah (2012).  Not checked against the original paper.  Summed over
+    :math:`\\hat d = d/\\|d\\|_2` per trace, :math:`\\tfrac12` of Choi &
+    Alkhalifah (2012, eq. 6).  Summed over
     a trace it equals :math:`1 - \\langle\\hat d_s, \\hat d_o\\rangle`
     (Gao et al. 2023, eq. 37).  See the module docstring for the differences.
 

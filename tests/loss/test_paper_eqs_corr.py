@@ -10,12 +10,14 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 import torch
 
 from sweepx.loss import (
     CrossCorrelationTraveltimeLoss,
     GlobalCorrelationLoss,
     LocalSimilarityLoss,
+    ShapingLocalSimilarityLoss,
     LocalTraveltimeLoss,
     NIMLoss,
     TraceNormalizedL2Loss,
@@ -84,11 +86,11 @@ def test_global_correlation_offset_false_is_minus_routh_eq1():
 
 
 # ---------------------------------------------------------------------------
-# TraceNormalizedL2Loss (Choi & Alkhalifah 2012 is not in the library)
+# TraceNormalizedL2Loss (1/2 of Choi & Alkhalifah 2012, eq. 6)
 # ---------------------------------------------------------------------------
 
-def test_trace_normalized_l2_matches_docstring_formula():
-    """J = 1/2 sum_trace sum_t (s/|s| - d/|d|)^2, as written in the docstring."""
+def test_trace_normalized_l2_is_half_choi_alkhalifah_eq6():
+    """Choi & Alkhalifah (2012), eq. 6: E = sum ||u/|u| - d/|d|||^2; the loss is E / 2."""
     syn, obs = _pair()
     j = 0.0
     for s, d in zip(_traces(syn), _traces(obs)):
@@ -96,6 +98,16 @@ def test_trace_normalized_l2_matches_docstring_formula():
         j += 0.5 * np.sum(r * r)
     got = TraceNormalizedL2Loss(reduction="sum")(_t(syn), _t(obs)).item()
     np.testing.assert_allclose(got, j, rtol=1e-10)
+
+
+def test_global_correlation_without_offset_is_choi_alkhalifah_eq4():
+    """Choi & Alkhalifah (2012), eq. 4: E = sum_traces -(u/|u|) . (d/|d|)."""
+    syn, obs = _pair()
+    e = 0.0
+    for s, d in zip(_traces(syn), _traces(obs)):
+        e += -np.dot(s / np.linalg.norm(s), d / np.linalg.norm(d))
+    got = GlobalCorrelationLoss(offset_one=False, reduction="sum")(_t(syn), _t(obs)).item()
+    np.testing.assert_allclose(got, e, rtol=1e-10)
 
 
 def test_trace_normalized_l2_sum_is_gao_eq37():
@@ -168,6 +180,77 @@ def test_local_similarity_keeps_sign_of_fomel_eq8():
     got = LocalSimilarityLoss(sigma_samples=sigma, eps=0.0, reduction="none")(
         _t(-1.7 * d), _t(d)).reshape(-1).numpy()
     np.testing.assert_allclose(got, 2.0 * w, rtol=1e-9, atol=1e-300)
+
+
+# ---------------------------------------------------------------------------
+# ShapingLocalSimilarityLoss (Fomel 2007, eqs. 12-13)
+# ---------------------------------------------------------------------------
+
+def _triangle_matrix(nt, r):
+    """Triangle smoother H of radius r: weights (r-|k|)/r^2, even reflection."""
+    h = np.zeros((nt, nt))
+    for t in range(nt):
+        for k in range(-(r - 1), r):
+            j = t + k
+            while j < 0 or j >= nt:
+                j = -1 - j if j < 0 else 2 * nt - 1 - j
+            h[t, j] += (r - abs(k)) / r ** 2
+    return h
+
+
+def _fomel_eq12(a, b, s_op):
+    """Fomel (2007), eq. 12: c = [lam^2 I + S(A^T A - lam^2 I)]^{-1} S A^T b,
+    with lam^2 the mean of a^2."""
+    nt = a.size
+    lam2 = np.mean(a * a)
+    lhs = lam2 * np.eye(nt) + s_op @ (np.diag(a * a) - lam2 * np.eye(nt))
+    return np.linalg.solve(lhs, s_op @ (a * b))
+
+
+@pytest.mark.parametrize("radius", [3, 8, 14])
+def test_shaping_local_similarity_is_fomel_eq12_eq13(radius):
+    """Fomel (2007), eqs. 12-13 with S = H^2: similarity c1 c2, misfit 1/2 w (1 - c1 c2)^2."""
+    syn, obs = _pair()
+    h = _triangle_matrix(NT, radius)
+    s_op = h @ h
+    loss = ShapingLocalSimilarityLoss(radius=radius, tol=1e-13, reduction="none")
+    sim = loss.similarity(_t(syn), _t(obs)).numpy()
+    got = loss(_t(syn), _t(obs)).reshape(-1, NT).numpy()   # one row per trace
+    for i, (s, d) in enumerate(zip(_traces(syn), _traces(obs))):
+        c1 = _fomel_eq12(s, d, s_op)          # eq. 12, A = diag(syn)
+        c2 = _fomel_eq12(d, s, s_op)          # eq. 13, B = diag(obs)
+        np.testing.assert_allclose(sim[i], c1 * c2, rtol=0, atol=1e-10)
+        energy = (s_op @ (s * s)) * (s_op @ (d * d))
+        want = 0.5 * energy / energy.max() * (1.0 - c1 * c2) ** 2
+        np.testing.assert_allclose(got[i], want, rtol=0, atol=1e-10)
+
+
+def test_shaping_local_similarity_is_one_for_scaled_copies():
+    """With S 1 = 1, eq. 12 gives c1 = k for b = k a, so c1 c2 = 1 and the misfit is 0."""
+    _, obs = _pair()
+    loss = ShapingLocalSimilarityLoss(radius=8, tol=1e-13, reduction="none")
+    np.testing.assert_allclose(
+        loss.similarity(_t(0.3 * obs), _t(obs)).numpy(), 1.0, rtol=0, atol=1e-9)
+    assert loss(_t(0.3 * obs), _t(obs)).abs().max().item() < 1e-18
+
+
+def test_shaping_local_similarity_is_scale_invariant_and_ignores_polarity():
+    """lambda^2 scales with the data, so c1 c2 does not change when either data
+    set is scaled; c1 c2 is the analogue of gamma^2 and does not see a sign flip."""
+    syn, obs = _pair()
+    loss = ShapingLocalSimilarityLoss(radius=8, tol=1e-13, reduction="sum")
+    ref = loss(_t(syn), _t(obs)).item()
+    np.testing.assert_allclose(loss(_t(2.5 * syn), _t(0.1 * obs)).item(), ref, rtol=1e-9)
+    np.testing.assert_allclose(loss(_t(-syn), _t(obs)).item(), ref, rtol=1e-9)
+
+
+def test_shaping_local_similarity_warns_when_not_converged_and_checks_arguments():
+    syn, obs = _pair()
+    with pytest.warns(RuntimeWarning, match="conjugate gradients"):
+        ShapingLocalSimilarityLoss(radius=8, max_iter=2)(_t(syn), _t(obs))
+    for kw in ({"radius": 0}, {"radius": 2.5}, {"tol": 0.0}, {"max_iter": 0}):
+        with pytest.raises(ValueError):
+            ShapingLocalSimilarityLoss(**kw)
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ Fourier transform (Gabor transform),
     \\tilde u(t, \\omega) = \\frac{1}{\\sqrt{2\\pi}} \\int u(\\tau)\\,
         h^*(\\tau - t)\\, e^{-i\\omega\\tau}\\,\\mathrm d\\tau ,
     \\qquad h(t) = (\\pi\\sigma^2)^{-1/4} e^{-t^2/2\\sigma^2}
-    \\qquad\\text{(Fichtner et al. 2008, eq. 1 and the text after it)},
+    \\qquad\\text{(Fichtner et al. 2008, eq. 1 and Section 2.2.3)},
 
 and written as :math:`\\tilde u = |\\tilde u|\\,e^{i\\phi}` (eq. 2).  The
 envelope and phase misfits are
@@ -71,10 +71,11 @@ Options
   Kristeková et al. (2009), eq. 14.
 * ``transform_scale="none"`` leaves out the constants of eq. 1.
 
-``TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude",
-transform_scale="none")`` is
+With ``phase_measure="cosine"``, ``weight="amplitude"`` and
+``transform_scale="none"``, the phase term is
 :math:`J_{\\mathrm{phase}} = \\sum w^2 (1-\\cos\\Delta\\phi)` on the
-transform without constants.
+transform without constants; the loss equals this sum with ``alpha=1.0`` and
+``reduction="sum"``.
 
 Differences from the paper
 --------------------------
@@ -200,7 +201,8 @@ def _gabor_stft(
     -------
     ``(N, n_fft//2 + 1, n_frames)`` complex STFT.
     """
-    # Gaussian window of Fichtner 2008 (text after eq. 1)
+    # Gaussian window of Fichtner 2008, Section 2.2.3 (the text after eq. 1
+    # prints (pi sigma)^(-1/4))
     win = scale * torch.exp(
         -0.5
         * (torch.arange(n_fft, device=x.device, dtype=x.dtype) - n_fft // 2) ** 2

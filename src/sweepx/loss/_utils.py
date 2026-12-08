@@ -128,6 +128,74 @@ def normalize_density(
     return x / s
 
 
+def triangle_smooth(x: torch.Tensor, r: int) -> torch.Tensor:
+    """Triangle smoothing of radius ``r`` along the last axis of ``(N, n)`` rows.
+
+    Weights ``(r - |k|) / r**2`` for ``|k| < r`` (unit sum).  The rows are
+    continued by even reflection about their end samples, ``x[-1-j] = x[j]``
+    and ``x[n+j] = x[n-1-j]`` (repeated if ``r > n``), so the operator is
+    symmetric, maps a constant to itself and has eigenvalues in ``[0, 1]``.
+    This is the triangle smoother of Madagascar (Fomel 2007).
+    """
+    if r == 1:
+        return x
+    n = x.shape[-1]
+    j = torch.arange(-(r - 1), n + r - 1, device=x.device)
+    j = torch.remainder(j, 2 * n)
+    j = torch.where(j >= n, 2 * n - 1 - j, j)
+    k = torch.arange(-(r - 1), r, device=x.device, dtype=x.dtype)
+    k = ((r - k.abs()) / (r * r)).view(1, 1, -1)
+    xp = x.index_select(-1, j).unsqueeze(1)
+    return torch.nn.functional.conv1d(xp, k).squeeze(1)
+
+
+def batched_cg(apply_m, rhs: torch.Tensor, tol: float, max_iter: int, name: str) -> torch.Tensor:
+    """Conjugate gradients for ``M x = rhs`` with one symmetric positive
+    definite system per index of the first axis.
+
+    ``apply_m`` maps a tensor shaped like ``rhs`` to ``M`` times it.  A system
+    stops when its residual has fallen to ``tol`` times that of ``x = 0``;
+    a ``RuntimeWarning`` naming ``name`` is issued if any has not after
+    ``max_iter`` iterations.
+    """
+    import warnings
+
+    dims = tuple(range(1, rhs.ndim))
+
+    def dot(a, b):
+        return (a * b).sum(dim=dims, keepdim=True)
+
+    x = torch.zeros_like(rhs)
+    res = rhs.clone()
+    p = res.clone()
+    rs = dot(res, res)
+    bnorm = rs.sqrt()
+    done = bnorm == 0
+    stuck = torch.zeros_like(done)
+    for _ in range(max_iter):
+        if bool(done.all()):
+            break
+        ap = apply_m(p)
+        pap = dot(p, ap)
+        stuck = stuck | (~done & (pap <= 0))
+        done = done | stuck
+        alpha = torch.where(done, torch.zeros_like(rs), rs / pap.clamp_min(1e-300))
+        x = x + alpha * p
+        res = res - alpha * ap
+        rs_new = dot(res, res)
+        done = done | (rs_new.sqrt() <= tol * bnorm)
+        beta = torch.where(done, torch.zeros_like(rs), rs_new / rs.clamp_min(1e-300))
+        p = res + beta * p
+        rs = rs_new
+    rel = rs.sqrt() / bnorm.clamp_min(1e-300)
+    if bool((rel > tol).any()):
+        warnings.warn(
+            f"{name}: conjugate gradients stopped with relative residual "
+            f"{float(rel.max()):.2e} > tol = {tol:g} (max_iter = {max_iter})",
+            RuntimeWarning, stacklevel=4)
+    return x
+
+
 __all__ = [
     "hilbert",
     "envelope",
@@ -136,4 +204,6 @@ __all__ = [
     "trace_energy",
     "positive_transform",
     "normalize_density",
+    "triangle_smooth",
+    "batched_cg",
 ]
