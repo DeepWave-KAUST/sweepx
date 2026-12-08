@@ -128,6 +128,16 @@ to exclude cross terms.
   the correlation peak, one windowed arrival per trace.
 * Building starting models for subsequent waveform inversion.
 
+## Figures of the papers
+
+[Picked cross-correlation shift with unequal source spectra](../examples/traveltime_vanleeuwen2010.ipynb) reproduces Figures 1a, 2a, 3a and 4a of van Leeuwen & Mulder (2010). As in the paper, a phase rotation of the source spectra moves the picked correlation maximum away from the true shift, to the paper's lags, and when the modelled waveform is rotated the adjoint source of the picking misfit keeps its shape and is only shifted. The paper does not say which waveform it rotates. With $\varepsilon_T$ as defined in eq. 10 the picking misfit is $(\Delta T - \varepsilon_T)^2$; the plus sign of eq. 11 (and of eqs. B4 and B5) is probably a typo. The weighted norm and the FBI transform of the correlation, which the paper proposes, are not implemented.
+
+![Correlation of two Ricker wavelets and the shift picked by the loss for equal and phase-rotated spectra](../examples/figures/traveltime_vanleeuwen2010_pick.png)
+
+[Exponentiated and instantaneous phase](../examples/exponentiated_phase_yuan2020.ipynb) and [Instantaneous phase and envelope misfits](../examples/inst_phase_bozdag2011.ipynb) use this misfit as the reference for the phase misfits of Yuan et al. (2020) and Bozdağ et al. (2011); as in these papers, its adjoint source is confined to the window of the arrival.
+
+No figure of Luo & Schuster (1991) is reproduced: its figures show cross-well data, tomograms and traveltime residuals. No figure of Gao et al. (2023) is reproduced: its figures show elastic models, SPECFEM2D waveforms, kernels and inversion results.
+
 ## API
 
 ```python
@@ -170,7 +180,8 @@ the options.
   235 (3), 2794-2827.
   doi:[10.1093/gji/ggad372](https://doi.org/10.1093/gji/ggad372)
 * Marquering, H., Dahlen, F. A. & Nolet, G. (1999). *Three-dimensional
-  sensitivity kernels for finite-frequency traveltimes.*
+  sensitivity kernels for finite-frequency traveltimes: the banana-doughnut
+  paradox.*
   **Geophys. J. Int.** 137 (3), 805-815.
   doi:[10.1046/j.1365-246x.1999.00837.x](https://doi.org/10.1046/j.1365-246x.1999.00837.x)
 * Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024).
@@ -178,3 +189,12 @@ the options.
   85th EAGE Annual Conference & Exhibition, Oslo, Norway, Expanded
   Abstracts, 1-5.
   doi:[10.3997/2214-4609.202410170](https://doi.org/10.3997/2214-4609.202410170)
+* Yuan, Y. O., Bozdağ, E., Ciardelli, C., Gao, F. & Simons, F. J. (2020).
+  *The exponentiated phase measurement, and objective-function
+  hybridization for adjoint waveform tomography.* **Geophys. J. Int.**
+  221 (2), 1145-1164.
+  doi:[10.1093/gji/ggaa063](https://doi.org/10.1093/gji/ggaa063)
+* Bozdağ, E., Trampert, J. & Tromp, J. (2011). *Misfit functions for full
+  waveform inversion based on instantaneous phase and envelope
+  measurements.* **Geophys. J. Int.** 185 (2), 845-870.
+  doi:[10.1111/j.1365-246X.2011.04970.x](https://doi.org/10.1111/j.1365-246X.2011.04970.x)

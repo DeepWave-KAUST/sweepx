@@ -46,7 +46,12 @@ et al.: arXiv:1810.08278; Schmitzer: arXiv:1610.06519).
   sweep is below `tol` (default `1e-9`), or after `max_iter` sweeps (default
   2000) with a `RuntimeWarning`.  Feydy et al. (2019) monitor the L1 norm of
   the updates; Cuturi (2013), algorithm 1, iterates the scaling vectors
-  until they stop changing.
+  until they stop changing.  There is no $\varepsilon$-scaling (Schmitzer
+  2019, Algorithm 3).  When a distribution has separated events with
+  near-zero mass between them (`"square"`, `"abs"`, `"exp"`), the share of
+  mass between the events converges slowly: for two Gaussians 0.4 trace
+  lengths apart, `epsilon=1e-2` leaves a relative error of $3\times10^{-4}$
+  after 2000 sweeps and $1.4\times10^{-5}$ after 20000, with the warning.
 * The potentials are computed without a graph and held fixed in the backward
   pass (Feydy et al. 2019, section 3.2), so the gradient with respect to the
   distributions is that of eq. 26 at convergence.  It is then propagated
@@ -69,7 +74,7 @@ et al.: arXiv:1810.08278; Schmitzer: arXiv:1610.06519).
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `epsilon` | `1e-2` | Entropic regularisation relative to the squared trace duration (dimensionless).  `sqrt(epsilon)` is the blur, as a fraction of the trace length, below which time shifts are not resolved. |
+| `epsilon` | `1e-2` | Entropic regularisation relative to the squared trace duration (dimensionless).  `sqrt(epsilon)` is the blur, as a fraction of the trace length: differences in the shape of the distributions below it are smoothed out.  With `positive="square"` or `"abs"`, the divergence of a shifted isolated event is the squared shift for any `epsilon`.  With `"linear"` or `"exp"`, whose transformed traces keep a constant background, shifts smaller than the blur give values well below $W_2^2$. |
 | `max_iter` | `2000` | Maximum number of Sinkhorn sweeps. |
 | `tol` | `1e-9` | Threshold on the change of the potentials per sweep, in units of the normalised cost. |
 | `positive` | `"linear"` | Positive transform (`"linear"`, `"square"`, `"abs"`, `"exp"`). |
@@ -79,6 +84,14 @@ et al.: arXiv:1810.08278; Schmitzer: arXiv:1610.06519).
 
 The cost per evaluation is $O(N\,n_t^2)$ per sweep for $N$ traces, and the
 debiased form solves three problems.  Smaller `epsilon` needs more sweeps.
+
+## Figures of the papers
+
+[Sinkhorn divergence: gap to W2 and entropic bias](../examples/sinkhorn_cuturi2013_feydy2019.ipynb) computes, on 1-D traces, the quantities of Figure 3 of Cuturi (2013) and Figure 1 of Feydy et al. (2019) in place of these figures, whose settings `SinkhornLoss` does not cover. As in the papers, the debiased value approaches $W_2^2$ as $\lambda$ grows and is smallest at the target. The value with `debiased=False` favours a wider distribution, the opposite of $\mathrm{OT}_\varepsilon$ in Feydy et al., because its entropy is taken relative to the counting measure.
+
+![Relative difference of the Sinkhorn values from W2 squared against lambda for three pairs of densities](../examples/figures/sinkhorn_cuturi2013_feydy2019_gap.png)
+
+No figure of Schmitzer (2019) is reproduced: its figures show optimal couplings, which `SinkhornLoss` does not return, run times and 2-D applications.
 
 ## API
 

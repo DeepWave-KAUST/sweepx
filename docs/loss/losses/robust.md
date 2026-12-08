@@ -14,9 +14,10 @@ Let $r = d_{\mathrm{syn}} - d_{\mathrm{obs}}$ and $c > 0$ the scale.
 | Cauchy criterion | $W_{\mathrm{Cauchy}} = \tfrac{1}{2}\ln\bigl\{1 + [(d - f(m))/\sigma]^2\bigr\}$, $S = \sum_i W$ | Crase et al. 1990, eqs. 1 and 4 |
 | Cauchy weighted residual | $\dfrac{1}{\sigma}\,\dfrac{(d - f)/\sigma}{1 + [(d - f)/\sigma]^2}$ | Crase et al. 1990, eq. 14 |
 | `CauchyLoss` | $\rho^{\mathrm{C}}_c(r) = \tfrac{c^2}{2}\log\bigl(1 + (r/c)^2\bigr)$, $\sigma = c$ | $c^2$ times eq. 4 |
-| `TukeyLoss` | $\rho^{\mathrm{T}}_c(r) = \tfrac{c^2}{6}\bigl(1-[1-(r/c)^2]^3\bigr)$ for $\lvert r\rvert \le c$; $\tfrac{c^2}{6}$ for $\lvert r\rvert > c$ | Not checked against the original paper. |
-| Geman–McClure potential | $\varphi_{GM}(t) = t^2/(1+t^2)$ | as quoted in Charbonnier et al. 1997, Table I |
-| `GemanMcClureLoss` | $\rho^{\mathrm{GM}}_c(r) = c^2\,\dfrac{(r/c)^2}{1+(r/c)^2} = c^2\,\varphi_{GM}(r/c)$ | Not checked against the original paper. |
+| `TukeyLoss` | $\rho^{\mathrm{T}}_c(r) = \tfrac{c^2}{6}\bigl(1-[1-(r/c)^2]^3\bigr)$ for $\lvert r\rvert \le c$; $\tfrac{c^2}{6}$ for $\lvert r\rvert > c$ | derivative $c\,\psi(r/c)$, $\psi(u) = u\,w(u)$, $w(u) = (1-u^2)^2$ for $\lvert u\rvert \le 1$: Beaton & Tukey 1974, p. 151 |
+| Geman–McClure potential | $\Phi(\xi) = -1/\bigl(1+(\xi/\delta)^2\bigr)$ | Geman & McClure 1985, eq. 4.3 |
+| Geman–McClure potential, quoted | $\varphi_{GM}(t) = t^2/(1+t^2)$ | Charbonnier et al. 1997, Table I |
+| `GemanMcClureLoss` | $\rho^{\mathrm{GM}}_c(r) = c^2\,\dfrac{(r/c)^2}{1+(r/c)^2} = c^2\,\varphi_{GM}(r/c) = c^2(\Phi+1)$, $\delta = c$ | eq. 4.3 up to a constant and $c^2$ |
 
 Derivatives with respect to the residual:
 $r/(1 + (r/c)^2)$ (Cauchy), $r\,(1-(r/c)^2)^2\,\mathbf 1_{|r|\le c}$ (Tukey)
@@ -42,8 +43,12 @@ Geman–McClure loss tends to $r^2$.
 
 `TukeyLoss`
 
-* Not checked against the original paper (Beaton & Tukey 1974 is not in the
-  reference library).  The formula in the table is what the code evaluates.
+* Beaton & Tukey (1974) define the weight $w$ and $\psi$, not the value; the
+  value is the integral of $c\,\psi(r/c)$.
+* The paper scales the residuals by $cS$, with $c = 2$ and $S$ the H-spread
+  (interquartile range) of the residuals of the previous fit, and solves by
+  iteratively reweighted least squares.  Here `c` is a fixed constant in data
+  units.
 * `c` is a constant (default 1.0).  Samples with $|r| > c$ have zero
   gradient, so `c` has to be larger than the residuals that should drive the
   update.
@@ -53,9 +58,11 @@ Geman–McClure loss tends to $r^2$.
 
 `GemanMcClureLoss`
 
-* Not checked against the original paper (Geman & McClure 1985 is not in the
-  reference library).  The value is $c^2$ times $\varphi_{GM}(r/c)$ as quoted
-  by Charbonnier et al. (1997, Table I), who use it as a potential on image
+* The value is $c^2(\Phi + 1)$ with $\Phi$ of Geman & McClure (1985, eq. 4.3)
+  and $\delta = c$, i.e. $c^2\varphi_{GM}(r/c)$ as quoted by Charbonnier et
+  al. (1997, Table I).
+* Geman & McClure (1985) use $\Phi$ in a prior on the differences between
+  neighbouring pixels, and Charbonnier et al. (1997) as a potential on image
   gradients; here it is applied to data residuals.
 * `c` is a constant (default 1.0) and the default reduction is the mean.
 
@@ -64,6 +71,10 @@ Geman–McClure loss tends to $r^2$.
 * Strong, isolated outliers (bad picks, mistraced gathers).
 * Tukey removes samples with $|r| > c$ from the gradient; it needs an
   estimate of the noise scale to set `c`.
+
+## Figures of the paper
+
+[Penalty and influence functions of robust misfits](../examples/robust_brossier2010_aravkin2011.ipynb) draws the potential and weighting functions of Table I of Charbonnier et al. (1997); $\varphi_{GM}$ is `GemanMcClureLoss(c=1)` and $\varphi_{HL}$ is twice `CauchyLoss(c=1)`, and both agree with the table. Crase et al. (1990) do not plot the Cauchy criterion against the residual, and no paper figure is reproduced for `TukeyLoss`.
 
 ## API
 

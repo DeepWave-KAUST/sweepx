@@ -71,6 +71,14 @@ $\eta = \eta_c^{-1/2}$, multiplied by $\eta_c$.
 * No positive transform is needed: the amplitude is a coordinate of the
   point cloud.
 
+## Figures of the paper
+
+[Optimal transport misfits of shifted signals](../examples/gsot_metivier2018_2019.ipynb) reproduces Figures 1 to 3 and 6 to 8 of Métivier et al. (2019) with `GSOTLoss`. As in the paper, the GSOT misfit of a noisy wavelet passes from an $L_2$-like curve to a convex one as $\Delta T$ grows, and the crosshole gradient moves the velocity towards the true value in both media, where the $L_2$ gradient has the wrong sign in the faster one. The assignments of Figure 1 and the shapes of Figure 3 appear at larger $\Delta T$ than in the paper. Both figures are matched with $\Delta T$ multiplied by $T/A$, where $T$ is the trace length and $A$ the amplitude range of eq. 88. This amounts to dividing $t$ by $T$ and the amplitudes by $A$ in eq. 90 before the scaling of eq. 92, a normalisation the paper does not state; `GSOTLoss` follows eq. 90 as written. The traces of Figure 6 are reversed in time, as for a time-derivative source, and the legend of Figure 7 swaps the two velocities, probably a typo.
+
+![Noisy Ricker wavelet and GSOT misfit against the time shift for four values of ΔT](../examples/figures/gsot_metivier2018_2019_shift.png)
+
+Jonker & Volgenant (1987) is not in the reference library, so none of its figures is reproduced.
+
 ## API
 
 ```python

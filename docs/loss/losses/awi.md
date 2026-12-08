@@ -83,9 +83,12 @@ Arguments that have no effect in the chosen mode raise `ValueError`
 For $p = d$ the filter is $(R_{dd} + \mu r_{dd}(0) I)^{-1} r_{dd}$: a
 band-limited spike of finite width, not a single coefficient, so $J>0$
 (half the second moment of the squared spike). Warner & Guasch (2016,
-"Pathological cases") describe the same filter. The value is small compared
-with that of a shift of a fraction of the dominant period: for a 10 Hz Ricker
-it is 1 % of the value at a shift of 0.3 s.
+"Pathological cases") describe the same filter. For a 10 Hz Ricker
+(`dt` = 1 ms, 1000 samples, default weight) it is $5.6\times10^{-4}$ s$^2$:
+1 % of the value at a shift of 0.3 s, but equal to the shift term
+$\tfrac12(\Delta t)^2$ at $\Delta t \approx 33$ ms, a third of the dominant
+period, and 92 % of the value at a 10 ms shift.  For shifts smaller than
+about a third of the period this offset dominates $J$.
 
 ## Behaviour for a time shift
 
@@ -96,6 +99,16 @@ shift and convex over the whole range tested ($\pm 0.3$ s, 10 Hz Ricker). With
 the Gaussian weight $J$ rises to $\tfrac12$ within about $2\sigma$ and is
 flat beyond; it is convex only for $\lvert\Delta t\rvert \lesssim 0.7\sigma$.
 $J$ does not change when either trace is multiplied by a positive constant.
+
+## Figures of the papers
+
+[Single source-receiver gradients of FWI and AWI](../examples/awi_guasch2019.ipynb) reproduces Figure 12 of Guasch et al. (2019) with `AWILoss(weight="gaussian")`. As in the paper, the AWI gradient for one source and one receiver has a narrower central lobe than the FWI gradient and sidebands of alternating sign, and the pattern hardly depends on the stabiliser. With the linear weight $T = |\tau|$ the update on the source-receiver line has the wrong sign, unlike the statement of the paper, which shows no gradient for this weight; the cause is not known.
+
+![FWI and AWI gradients for one source and one receiver](../examples/figures/awi_guasch2019_gradients.png)
+
+[OTMF and AWI for shifted, scaled and polarity-reversed wavelets](../examples/otmf_sun2019.ipynb) compares AWI in the form of eq. 19 of Sun & Alkhalifah (2019b) (`AWILoss(solver="spectral", epsilon=0.1)`) with the other misfits against a time shift (their Figures 3 and 4). As in the paper, AWI increases monotonically with the shift and is not changed by an amplitude factor.
+
+No figure of Warner & Guasch (2016) is reproduced: its figures show velocity models, shot records and inversion results, none the misfit of single traces.
 
 ## API
 
@@ -128,3 +141,7 @@ parameter validation.
 * Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform
   inversion: Practice.* **Geophysics** 84 (3), R447-R461.
   doi:[10.1190/geo2018-0377.1](https://doi.org/10.1190/geo2018-0377.1)
+* Sun, B. & Alkhalifah, T. (2019b). *The application of an optimal
+  transport to a preconditioned data matching function for robust
+  waveform inversion.* **Geophysics** 84 (6), R923-R945.
+  doi:[10.1190/geo2018-0413.1](https://doi.org/10.1190/geo2018-0413.1)

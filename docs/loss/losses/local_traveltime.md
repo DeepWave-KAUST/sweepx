@@ -76,9 +76,7 @@ $W(k)$ for quality control.
 
 ## Figures of the paper
 
-[Local traveltime differences](../examples/local_traveltime_hu2020.ipynb) reproduces
-Figures 1 to 6 of the paper.  Five events, each with its own delay, and four window
-lengths (Figure 6):
+[Local traveltime differences](../examples/local_traveltime_hu2020.ipynb) reproduces Figures 1 to 4 and 6 of Hu et al. (2020), and panels (a) and (d) of Figure 5. As in the paper, the local traveltime difference recovers the delay of each event, a short window cuts the wavelet and gives a wrong delay, long windows spread the delay over a longer time and mix neighbouring events, and the best window length grows as the dominant frequency falls. In Figures 1 to 3 of the paper the observed wavelet is drawn earlier than the synthetic one, which by eq. 3 would give a negative delay, while the figures show a positive one; these figures are probably drawn wrongly, and here the observed wavelet arrives later. The paper does not relate the window length to the Gaussian, and the delay here spreads further than in the paper; a spike with the 400 ms window and the values beyond the axis in the paper's Figure 6e are not reproduced, for reasons not known.
 
 ![Local delay of five events for four window lengths](../examples/figures/local_traveltime_hu2020_events.png)
 

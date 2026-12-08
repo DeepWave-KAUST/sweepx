@@ -64,6 +64,16 @@ those of Aravkin et al. (2013) follow the arXiv version (arXiv:1211.3724).
 to linear growth.  It is in data units and has to be set from the amplitude
 of the data or of the noise (see the thresholds in the table above).
 
+## Figures of the papers
+
+[Velocity-stack inversion with spikes: least squares and Huber](../examples/huber_guitton2003.ipynb) reproduces Figures 2, 3, 4 and 6 of Guitton & Symes (2003). As in the paper, with `HuberLoss` the hyperbolic Radon inversion of a CMP gather with spikes leaves the spikes in the residual and recovers the five events, where least squares spreads the spikes over the panel. Remnants of the spikes stay in the predicted data, more than in the paper; the result depends on the number of iterations, which the paper does not give.
+
+![Huber inversion of the CMP gather with spikes: velocity panel, predicted data and residual](../examples/figures/huber_guitton2003_inversion.png)
+
+[Penalty and influence functions of robust misfits](../examples/robust_brossier2010_aravkin2011.ipynb) reproduces Figure 1 of Brossier et al. (2010) with `HuberLoss(delta=1)` and draws the Huber function of Guitton & Symes (2003, Figure 1) and Ha et al. (2009, Figure 1). The sketch of Guitton & Symes agrees with their eq. 1; Ha et al. draw the straight branch through the origin, which does not follow their eq. 1, so their figure is probably drawn inaccurately.
+
+No figure of Aravkin, Burke & Friedlander (2013) is reproduced: its figures show value functions, sketches of penalties without scales and sparse-signal recoveries.
+
 ## API
 
 ```python

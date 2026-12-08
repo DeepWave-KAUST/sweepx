@@ -72,6 +72,14 @@ $\tfrac12\sum(\ln E_\mathrm{s}-\ln E_\mathrm{o})^2$ (Bozdağ et al. 2011, eq. 28
   misfit; the envelope misfit does not see it.
 * $|\Delta\phi| \le \pi$, so the value per sample is at most $\tfrac12\pi^2$.
 
+## Figures of the papers
+
+[Instantaneous phase and envelope misfits](../examples/inst_phase_bozdag2011.ipynb) reproduces Figures 1 and 5 of Bozdağ et al. (2011) with `InstantaneousPhaseLoss`. The phase difference of two Gaussians agrees with Figure 1, but the phases increase with time here and decrease in the paper: the sign of Figure 1 is opposite to that of eqs. 15 and 16, which the loss follows, probably because the figure was drawn with the other convention. The misfit does not depend on it. The adjoint source of Figure 5 has the paper's lobes in the paper's order, at somewhat different times and sizes, as the synthetic pair replaces the paper's seismograms.
+
+![Phase difference, envelope ratio and misfit per sample of two Gaussian signals](../examples/figures/inst_phase_bozdag2011_gaussians.png)
+
+[Exponentiated and instantaneous phase](../examples/exponentiated_phase_yuan2020.ipynb) compares this misfit with the exponentiated-phase misfit of Yuan et al. (2020). As the loss wraps the phase difference, its misfit for a shifted wavelet peaks and then decreases, whereas the paper's unwrapped curve keeps growing.
+
 ## API
 
 ```python
@@ -112,3 +120,8 @@ round-off noise on silent samples does not change the misfit.
 * Wu, R.-S., Luo, J. & Wu, B. (2014). *Seismic envelope inversion and
   modulation signal model.* **Geophysics** 79 (3), WA13-WA24.
   doi:[10.1190/geo2013-0294.1](https://doi.org/10.1190/geo2013-0294.1)
+* Yuan, Y. O., Bozdağ, E., Ciardelli, C., Gao, F. & Simons, F. J. (2020).
+  *The exponentiated phase measurement, and objective-function
+  hybridization for adjoint waveform tomography.* **Geophys. J. Int.**
+  221 (2), 1145-1164.
+  doi:[10.1093/gji/ggaa063](https://doi.org/10.1093/gji/ggaa063)

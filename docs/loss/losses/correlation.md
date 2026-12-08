@@ -9,10 +9,12 @@ $\hat d(t) = d(t)/\|d\|_2$, one trace per shot, receiver and component.
 |---|---|---|
 | Global correlation, per trace (`offset_one=True`, default) | $\chi = 1 - \dfrac{\int d_\mathrm{obs}\,d_\mathrm{syn}\,dt}{\sqrt{\int d_\mathrm{obs}^2\,dt\,\int d_\mathrm{syn}^2\,dt}} = 1 - \langle\hat d_\mathrm{s},\hat d_\mathrm{o}\rangle$ | Gao et al. 2023, eq. 37 |
 | Normalised zero-lag cross-correlation (`offset_one=False` returns $-\phi_k$) | $\phi_k = \dfrac{d^\mathrm{sim}\otimes d^\mathrm{meas}}{\lVert d^\mathrm{sim}\rVert\,\lVert d^\mathrm{meas}\rVert}$, maximise $\sum_k\phi_k$ | Routh et al. 2011, eq. 1 |
-| Trace-normalised L2 | $\mathcal J_\mathrm{nL2} = \tfrac12\sum_\mathrm{trace}\sum_t\bigl(\hat d_\mathrm{s}(t)-\hat d_\mathrm{o}(t)\bigr)^2$ | attributed to Choi & Alkhalifah 2012; not checked against the original paper |
+| Trace-normalised L2 | $\mathcal J_\mathrm{nL2} = \tfrac12\sum_\mathrm{trace}\sum_t\bigl(\hat d_\mathrm{s}(t)-\hat d_\mathrm{o}(t)\bigr)^2$ | $\tfrac12$ of Choi & Alkhalifah 2012, eq. 6 |
 
-The name "global correlation norm" is that of Choi & Alkhalifah (2012).  Not
-checked against the original paper.
+With `offset_one=False` the sum over traces is
+$E = \sum_{i,j} -\hat u_{i,j}\cdot\hat d_{i,j}$ of Choi & Alkhalifah (2012,
+eq. 4), who call it the global correlation norm and show that it differs
+from their eq. 6 by a constant.
 
 Because $\|\hat d\|_2 = 1$, the trace-normalised L2 value of one trace is
 $1 - \langle\hat d_\mathrm{s},\hat d_\mathrm{o}\rangle$, i.e. Gao et al.
@@ -52,6 +54,14 @@ and gradient on traces that are not dead.  With the default
 * A trace whose norm does not exceed `eps` is replaced by zeros and carries
   no gradient; the other trace of the pair then contributes $\tfrac12$.
 * `demean` as above.
+
+No paper figure is reproduced for these losses: the figures of Choi &
+Alkhalifah (2012) show encoded marine-streamer gathers, residual
+seismograms and inversion results for Marmousi2, Figures 1 and 2 of Routh et al. (2011, p. 2434)
+are sketches and Figures 3 to 10 (pp. 2435-2436) show velocity models and
+inversion results, and the figures of Gao et al. (2023, pp. 2795-2827) show
+wavefields, spectral-element waveforms with their adjoint sources, kernels
+and inversions for the authors' 2-D elastic models.
 
 ## Properties
 

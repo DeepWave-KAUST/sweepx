@@ -9,7 +9,7 @@ penalises the result away from zero lag (Luo & Sava 2011).
 |---|---|---|
 | Objective | $H_\mathrm{DEC} = \dfrac12\sum_{e,x,\tau}\lVert K(e,x)\,P(\tau)\,d(e,x,\tau)\rVert^2$ | Luo & Sava 2011, eq. 18 |
 | Deconvolution | $d(\tau) = \sum_\omega \dfrac{\overline{u_o}\,u_s\,e^{2i\omega\tau}}{\overline{u_o}\,u_o + \epsilon^2}$ | eq. 19 |
-| Penalty | $P(\tau) = \tau$ for $\lvert\tau\rvert\le\tau_0$, $0$ otherwise | eq. 15 |
+| Penalty | $P(\tau) = \tau$ for $\lvert\tau\rvert\le\tau_0$, $0$ otherwise | eq. 15, after van Leeuwen & Mulder 2010 |
 | Same functional in matrix form | $f = \tfrac12\lVert Tv\rVert^2$, $v = (D^TD)^{-1}D^Tp$ | Warner & Guasch 2016, eq. D-2 |
 
 $u_s$ and $u_o$ are the synthetic and observed data, $e$ the shot, $x$ the
@@ -31,7 +31,7 @@ $$
 | `direction` | `"obs"` | `"obs"`: divide by the observed spectrum (eq. 19). `"syn"`: divide by the synthetic spectrum, $\overline{U_s}U_o/(\lvert U_s\rvert^2+\epsilon^2)$. |
 | `stabilizer` | `"relative"` | `"relative"`: $\epsilon^2$ is `epsilon` times the peak of the power spectrum in the denominator, per trace. `"absolute"`: $\epsilon^2$ is `epsilon` itself. |
 | `epsilon` | `1e-4` | See `stabilizer`. |
-| `max_lag` | `None` | $\tau_0$ in seconds; lags beyond it are not penalised. `None` keeps all lags. |
+| `max_lag` | `None` | Largest penalised cross-correlation lag in seconds, equal to $2\tau_0$ in the convention of eqs. 15 and 19; lags beyond it are not penalised. `None` keeps all lags. |
 | `normalize` | `False` | Divide the penalty by $\sum_\tau d(\tau)^2$ (all lags). |
 
 ## Differences from the paper
@@ -75,12 +75,22 @@ amplitude.
 In both cases the filter comes from the spectral division, not from the
 time-domain eqs. 5 and 3 of Warner & Guasch (2016).
 
+## Figures of the papers
+
+[Adjoint sources, kernels and gradients of the deconvolution-based misfit](../examples/deconvolution_luo2011.ipynb) computes Figures 1 to 3 of Luo & Sava (2011) with sweep's acoustic solver. As in the paper, the deconvolution-based adjoint source is a short wavelet where the difference-based one oscillates, and the deconvolution-based gradient is the closest of the three to the true update. The traces arrive about 35 ms later than the paper's, as the analytic solution does, and the correlation-based kernel and gradient differ from the paper's, which does not give the largest lag $\tau_0$; the causes are not known.
+
+![Sensitivity kernels and 96-shot gradients of the difference-, correlation- and deconvolution-based misfits](../examples/figures/deconvolution_luo2011_kernels.png)
+
+[OTMF and AWI for shifted, scaled and polarity-reversed wavelets](../examples/otmf_sun2019.ipynb) uses `DeconvolutionLoss(epsilon=0.1)` for the matching-filter penalty of Sun & Alkhalifah (2019b), which, as in the paper, becomes very small for an amplitude that decreases with the shift.
+
+No figure of Warner & Guasch (2016) is reproduced: its figures show velocity models, shot records and inversion results, none the misfit of single traces.
+
 ## API
 
 ```python
 from sweepx.loss import DeconvolutionLoss
 DeconvolutionLoss(dt=1e-3)(syn, obs)                         # eqs. 18-19, all lags
-DeconvolutionLoss(dt=1e-3, max_lag=0.2)(syn, obs)            # tau_0 = 0.2 s
+DeconvolutionLoss(dt=1e-3, max_lag=0.2)(syn, obs)            # lags up to 0.2 s (tau_0 = 0.1 s)
 DeconvolutionLoss(dt=1e-3, epsilon=0.3, stabilizer="absolute")(syn, obs)
 DeconvolutionLoss(dt=1e-3, normalize=True)(syn, obs)         # reverse AWI form
 ```

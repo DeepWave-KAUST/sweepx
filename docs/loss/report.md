@@ -21,13 +21,13 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 | **C.** Travel-time / picking                | cross-correlation travel-time |
 | **D.** Envelope & phase                     | envelope (p=1,2 / log / squared), instantaneous-phase, **exponentiated phase**, envelope+phase combined, **time-frequency phase/envelope** |
 | **E.** Frequency / Laplace domain           | freq-L2 (Pratt), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
-| **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch), Luo-Sava deconvolution, **OT of Matching Filter (OTMF)** |
+| **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
-| **H.** Optimal transport                    | W1 (Métivier), W2 via CDF (Engquist-Froese / Yang), Sinkhorn divergence, GSOT (graph-space) |
+| **H.** Optimal transport                    | W1 (Métivier), W2 via CDF (Engquist-Froese / Yang), Sinkhorn divergence, GSOT (graph-space), bounded KR norm on gathers (Métivier) |
 | **I.** Dynamic warping                      | Soft-DTW |
-| **J.** Local attribute                      | local similarity (Fomel) |
+| **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **34 PyTorch loss classes** implementing **≈ 38 named misfits**
+A total of **41 PyTorch loss classes** implementing **≈ 45 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -93,7 +93,7 @@ $$
 \tilde h_\delta(r) = \delta^2\bigl(\sqrt{1+(r/\delta)^2}-1\bigr).
 $$
 
-* Bube, K. P. & Langan, R. T. (1997). *Hybrid L1/L2 minimisation with
+* Bube, K. P. & Langan, R. T. (1997). *Hybrid l1/l2 minimization with
   applications to tomography.* **Geophysics** 62 (4), 1183-1195.
   doi:[10.1190/1.1444219](https://doi.org/10.1190/1.1444219)
 * Ha, T., Chung, W. & Shin, C. (2009). *Waveform inversion using a
@@ -101,7 +101,7 @@ $$
   74 (3), R15-R24.
   doi:[10.1190/1.3112572](https://doi.org/10.1190/1.3112572)
 * Charbonnier, P., Blanc-Feraud, L., Aubert, G. & Barlaud, M. (1997).
-  *Deterministic edge-preserving regularisation in computed imaging.*
+  *Deterministic edge-preserving regularization in computed imaging.*
   IEEE Trans. Image Process. 6 (2), 298-311.
   doi:[10.1109/83.551699](https://doi.org/10.1109/83.551699)
 
@@ -112,7 +112,8 @@ $$
 $$
 
 * Black, M. J. & Anandan, P. (1996). *The robust estimation of multiple
-  motions.* CVIU 63 (1), 75-104.
+  motions: parametric and piecewise-smooth flow fields.*  CVIU 63 (1),
+  75-104.
   doi:[10.1006/cviu.1996.0006](https://doi.org/10.1006/cviu.1996.0006)
 * Crase, E., Pica, A., Noble, M., McDonald, J. & Tarantola, A. (1990).
   *Robust elastic nonlinear waveform inversion: application to real
@@ -153,9 +154,9 @@ $$
 
 Limits: $\nu = 1$ is Cauchy; $\nu\to\infty$ is Gaussian / L2.
 
-* Aravkin, A. Y., van Leeuwen, T. & Herrmann, F. J. (2011). *Robust FWI
-  using Student-t distribution.* SEG Tech. Progr. Expanded Abstracts,
-  pp. 2669-2673.
+* Aravkin, A. Y., van Leeuwen, T. & Herrmann, F. J. (2011). *Robust
+  full-waveform inversion using the Student's t-distribution.* SEG Tech.
+  Progr. Expanded Abstracts, pp. 2669-2673.
   doi:[10.1190/1.3627747](https://doi.org/10.1190/1.3627747)
 * Aravkin, A., Burke, J. V. & Friedlander, M. P. (2013). *Variational
   properties of value functions.* SIAM J. Optim. 23 (3), 1689-1717.
@@ -201,10 +202,16 @@ $$
 \mathcal J_{\mathrm{CCT}} = \tfrac12 \sum_{\text{trace}} (\tau^\star)^2.
 $$
 
-The smooth, differentiable surrogate replaces $\arg\max$ with a
-correlation-weighted centroid (van Leeuwen & Mulder 2010 form).
+`pick="peak"` (default) is this $\arg\max$ (Luo & Schuster 1991, eq. 2;
+van Leeuwen & Mulder 2010, eq. 8), located on the sample grid and refined
+by a three-point parabola.  `pick="soft"` replaces it with the centroid of
+the lags weighted by the positive part of the correlation to the power
+`power` (default 2) and, optionally, by a Gaussian gate around zero lag
+(`sigma`).  This centroid is in neither Luo & Schuster (1991) nor van
+Leeuwen & Mulder (2010).  The weighted norm of the correlation that van
+Leeuwen & Mulder (2010) propose (eqs. 12, 14 and 15) is not implemented.
 
-* Luo, Y. & Schuster, G. T. (1991). *Wave-equation travel-time
+* Luo, Y. & Schuster, G. T. (1991). *Wave-equation traveltime
   inversion.* **Geophysics** 56 (5), 645-653.
   doi:[10.1190/1.1443081](https://doi.org/10.1190/1.1443081)
 * van Leeuwen, T. & Mulder, W. A. (2010). *A correlation-based misfit
@@ -212,15 +219,15 @@ correlation-weighted centroid (van Leeuwen & Mulder 2010 form).
   Int.** 182 (3), 1383-1394.
   doi:[10.1111/j.1365-246X.2010.04681.x](https://doi.org/10.1111/j.1365-246X.2010.04681.x)
 * Marquering, H., Dahlen, F. A. & Nolet, G. (1999). *Three-dimensional
-  sensitivity kernels for finite-frequency traveltimes.* **Geophys. J.
-  Int.** 137 (3), 805-815.
+  sensitivity kernels for finite-frequency traveltimes: the banana-doughnut
+  paradox.* **Geophys. J. Int.** 137 (3), 805-815.
   doi:[10.1046/j.1365-246x.1999.00837.x](https://doi.org/10.1046/j.1365-246x.1999.00837.x)
 * Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024). *Differentiable Traveltime Misfit for Wave-Equation
   Tomography.* 85th EAGE Annual Conference & Exhibition, Oslo, Norway,
-  Expanded Abstracts. doi:[10.3997/2214-4609.202410170](https://doi.org/10.3997/2214-4609.202410170). Replaces the
-  power-of-cross-correlation centroid (van Leeuwen-Mulder 2010, our
-  default) with a softmax-of-cross-correlation centroid; same family of
-  smooth-argmax surrogates.
+  Expanded Abstracts. doi:[10.3997/2214-4609.202410170](https://doi.org/10.3997/2214-4609.202410170). Related work,
+  not checked against the paper and not implemented: a softmax of the
+  cross-correlation is used as weights of a centroid, similar to
+  `pick="soft"`.
 
 ---
 
@@ -270,12 +277,12 @@ $$
 
 * Yuan, Y. O., Bozdağ, E., Ciardelli, C., Gao, F. & Simons, F. J. (2020).
   *The exponentiated phase measurement, and objective-function
-  hybridisation for adjoint waveform tomography.* **Geophys. J. Int.**
+  hybridization for adjoint waveform tomography.* **Geophys. J. Int.**
   221 (2), 1145-1164.
   doi:[10.1093/gji/ggaa063](https://doi.org/10.1093/gji/ggaa063)
-* Gao, F., Yuan, Y. O., Ciardelli, C., Simons, F. J., Bozdağ, E. &
-  Tromp, J. (2023). *Review of misfit functions for adjoint full waveform
-  inversion in seismology.* **Geophys. J. Int.** 235 (3), 2794-2820.
+* Gao, Y., Tilmann, F. & Rietbrock, A. (2023). *A review of misfit functions
+  for adjoint full waveform inversion in seismology.* **Geophys. J. Int.**
+  235 (3), 2794-2827.
   doi:[10.1093/gji/ggad372](https://doi.org/10.1093/gji/ggad372)
 
 ### D.4 Envelope + phase combined — `EnvelopePhaseLoss`
@@ -284,9 +291,9 @@ $$
 \mathcal J_{E+\phi} = (1-\alpha)\,\mathcal J_E + \alpha\,\mathcal J_\phi.
 $$
 
-* Yuan, Y. O., Simons, F. J. & Tromp, J. (2016). *Double-difference
-  adjoint seismic tomography.* **Geophys. J. Int.** 206 (3), 1599-1618.
-  doi:[10.1093/gji/ggw233](https://doi.org/10.1093/gji/ggw233)
+The weighted sum has no paper source.  The envelope term follows Wu et
+al. (2014) and Bozdağ et al. (2011, eq. 28), the phase term Bozdağ et al.
+(2011, eq. 20); see `inst_phase.md`.
 
 ### D.5 Time-Frequency phase / envelope — `TimeFrequencyPhaseLoss`
 
@@ -408,33 +415,68 @@ $$
 W_2^2(\hat w, \delta_0) = \int \tau^2\,\hat w(\tau)\,d\tau, \qquad W_1(\hat w, \delta_0) = \int |\tau|\,\hat w(\tau)\,d\tau.
 $$
 
-* Sun, B. & Alkhalifah, T. (2019). *Adaptive traveltime inversion.*
+`stereo = l` adds the stereo regulariser of Sun & Alkhalifah (2019c),
+$l\sum_{x_i} W_2^2\bigl(\hat w(\tau, x_i), \hat w(\tau, x_{i+1})\bigr)$ over
+neighbouring receivers.
+
+* Sun, B. & Alkhalifah, T. (2019a). *Adaptive traveltime inversion.*
   **Geophysics** 84 (4), U13-U29.
   doi:[10.1190/geo2018-0595.1](https://doi.org/10.1190/geo2018-0595.1)
-* Sun, B. & Alkhalifah, T. (2019). *The application of an optimal
+* Sun, B. & Alkhalifah, T. (2019b). *The application of an optimal
   transport to a preconditioned data matching function for robust
   waveform inversion.* **Geophysics** 84 (6), R923-R945.
   doi:[10.1190/geo2018-0413.1](https://doi.org/10.1190/geo2018-0413.1)
-* Sun, B. & Alkhalifah, T. (2019). *Stereo optimal transport of the
-  matching filter.*  SEG Tech. Progr. Expanded Abstracts, pp. 1505-1509.
+* Sun, B. & Alkhalifah, T. (2019c). *Stereo optimal transport of the
+  matching filter.*  SEG Tech. Progr. Expanded Abstracts, pp. 1285-1289.
   doi:[10.1190/segam2019-3199662.1](https://doi.org/10.1190/segam2019-3199662.1)
 
 ### F.3 Deconvolution-based — `DeconvolutionLoss`
 
 $$
-\Psi(\tau) = \mathcal F^{-1}\!\Bigl(\tfrac{D_{\mathrm o}}{D_{\mathrm s}+\epsilon}\Bigr),\quad
-\mathcal J_{\mathrm{Decon}} = \tfrac12 \sum \tau^2 \Psi(\tau)^2.
+d(\tau) = \mathcal F^{-1}\!\Bigl[\frac{\overline{U_{\mathrm o}}\,U_{\mathrm s}}{|U_{\mathrm o}|^2+\epsilon^2}\Bigr],\quad
+\mathcal J_{\mathrm{Decon}} = \tfrac12 \sum_\tau \tau^2\, d(\tau)^2
 $$
+
+(Luo & Sava 2011, eqs. 18-19: the synthetic deconvolved by the observed).
 
 * Luo, S. & Sava, P. (2011). *A deconvolution-based objective function
   for wave-equation inversion.* SEG Tech. Progr. Expanded Abstracts,
   2788-2792.
   doi:[10.1190/1.3627773](https://doi.org/10.1190/1.3627773)
-* Choi, Y. & Alkhalifah, T. (2018). *Time-domain full-waveform
-  inversion of exponentially damped wavefield using the
-  deconvolution-based objective function.* **Geophysics** 83 (2),
-  R77-R88.
+
+### F.4 Deconvolution of damped data — `DampedDeconvolutionLoss`
+
+$$
+\tilde f(\omega) = \begin{cases} \tilde u/\tilde d, & |\tilde d| \ge \varepsilon \\ 1, & |\tilde d| < \varepsilon \end{cases}
+\ (0 \le \omega \le \omega_M),\quad
+\mathcal J = \tfrac12 \sum_t \{f(t)\,w(t)\}^2
+$$
+
+with $\tilde u$, $\tilde d$ the spectra of the traces damped by $e^{-\alpha t}$
+and $w(t) = |t|$ (Choi & Alkhalifah 2018, eqs. 1-5).
+
+* Choi, Y. & Alkhalifah, T. (2018). *Time-domain full-waveform inversion of
+  exponentially damped wavefield using the deconvolution-based objective
+  function.* **Geophysics** 83 (2), R77-R88.
   doi:[10.1190/geo2017-0057.1](https://doi.org/10.1190/geo2017-0057.1)
+
+### F.5 Adaptive matching filter — `AMFLoss`
+
+$$
+f = Higl[H^T(D^TD - \lambda^2 I)H + \lambda^2 I\bigr]^{-1} H^T D^T p,\quad
+\mathcal J = \tfrac12\,\frac{\sum_{\gamma,t} [(\gamma - 1) f(\gamma, t)]^2}{\sum_{\gamma,t} f(\gamma, t)^2}
+$$
+
+with $(Df)(t) = \sum_\gamma d_{\mathrm o}(t/\gamma)\,f(\gamma, t)$, $p = d_{\mathrm s}$
+and $H$ triangle smoothing (Zhu & Fomel 2016, eqs. 2-6).  The filter is the
+conjugate-gradient iterate with the stopping rule of the authors' program
+(Madagascar `sflpf`), by default without smoothing; the gradient is the
+derivative of that value, or eqs. 7-8 with `gradient="paper"`.
+
+* Zhu, H. & Fomel, S. (2016). *Building good starting models for
+  full-waveform inversion using adaptive matching filtering misfit.*
+  **Geophysics** 81 (5), U61-U72.
+  doi:[10.1190/geo2015-0596.1](https://doi.org/10.1190/geo2015-0596.1)
 
 ---
 
@@ -517,25 +559,57 @@ $$
   Peyré, G. (2019). *Interpolating between optimal transport and MMD
   using Sinkhorn divergences.*  AISTATS 22, 2681-2690.
   arXiv:[1810.08278](https://arxiv.org/abs/1810.08278)
-* Schmitzer, B. (2019). *Stabilised sparse scaling algorithms for
-  entropy regularised transport problems.* **SIAM J. Sci. Comput.** 41
+* Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for
+  entropy regularized transport problems.* **SIAM J. Sci. Comput.** 41
   (3), A1443-A1481.
   doi:[10.1137/16M1106018](https://doi.org/10.1137/16M1106018)
 
 ### H.4 Graph-space OT — `GSOTLoss`
 
 Per-trace assignment on $(t, d)$ with ground cost
-$c(\cdot, \cdot) = \eta(t-t')^2 + (d-d')^2$ solved by Hungarian.
+$c(\cdot, \cdot) = \eta(t-t')^2 + (d-d')^2$ (Métivier et al. 2019), solved
+exactly with `scipy.optimize.linear_sum_assignment` (a modified
+Jonker-Volgenant algorithm).  Métivier et al. (2018) is a different method
+(Gaussian-smoothed graph and Kantorovich-Rubinstein distance), listed as
+related work.
 
+* Métivier, L., Brossier, R., Mérigot, Q. & Oudet, E. (2019). *A graph
+  space optimal transport distance as a generalization of Lp distances:
+  application to a seismic imaging inverse problem.* **Inverse
+  Problems** 35 (8), 085001.
+  doi:[10.1088/1361-6420/ab206f](https://doi.org/10.1088/1361-6420/ab206f)
 * Métivier, L., Allain, A., Brossier, R., Mérigot, Q., Oudet, E. &
   Virieux, J. (2018). *Optimal transport for mitigating cycle skipping
-  in FWI: a graph-space transform approach.* **Geophysics** 83 (5),
-  R515-R540.
+  in full-waveform inversion: A graph-space transform approach.*
+  **Geophysics** 83 (5), R515-R540.
   doi:[10.1190/geo2017-0807.1](https://doi.org/10.1190/geo2017-0807.1)
 * Jonker, R. & Volgenant, A. (1987). *A shortest augmenting path
   algorithm for dense and sparse linear assignment problems.*
   **Computing** 38 (4), 325-340.
   doi:[10.1007/BF02278710](https://doi.org/10.1007/BF02278710)
+
+### H.5 Bounded Kantorovich-Rubinstein norm — `KantorovichRubinsteinLoss`
+
+$$
+\widetilde W^1 = \max_{\varphi} \sum_{i,j} \varphi_{ij}\, r_{ij}\, \Delta t\, \Delta x_r
+\quad\text{s.t.}\quad |\varphi_{ij}| \le c,\;
+|\varphi_{i+1,j}-\varphi_{ij}| \le \Delta x_r,\;
+|\varphi_{i,j+1}-\varphi_{ij}| \le \Delta t,
+$$
+
+one linear programme per gather (receivers $i$, time $j$), solved by SDMM
+with exact DCT solves of the linear systems; the adjoint source is the
+maximiser times $\Delta t\,\Delta x_r$.
+
+* Métivier, L., Brossier, R., Mérigot, Q., Oudet, E. & Virieux, J.
+  (2016). *Measuring the misfit between seismograms using an optimal
+  transport distance: application to full waveform inversion.*
+  **Geophys. J. Int.** 205 (1), 345-377.
+  doi:[10.1093/gji/ggw014](https://doi.org/10.1093/gji/ggw014)
+* Combettes, P. L. & Pesquet, J.-C. (2011). *Proximal splitting methods in
+  signal processing.* In *Fixed-Point Algorithms for Inverse Problems in
+  Science and Engineering*, Springer, 185-212.
+  doi:[10.1007/978-1-4419-9569-8_10](https://doi.org/10.1007/978-1-4419-9569-8_10)
 
 ---
 
@@ -570,6 +644,17 @@ $$
 \mathcal J_{\mathrm{LS}} = \tfrac12 \sum w_\sigma^E(\tau)\,(1-\gamma_\sigma(\tau))^2.
 $$
 
+### J.2 Shaping-regularised local similarity — `ShapingLocalSimilarityLoss`
+
+$$
+c_1 = [\lambda_s^2 I + S(D_s^2-\lambda_s^2 I)]^{-1} S D_s d_{\mathrm o},\quad
+c_2 = [\lambda_o^2 I + S(D_o^2-\lambda_o^2 I)]^{-1} S D_o d_{\mathrm s},\quad
+\mathcal J_{\mathrm{SLS}} = \tfrac12 \sum w^E(\tau)\,(1-c_1c_2)^2,
+$$
+
+with $D_s = \mathrm{diag}(d_{\mathrm s})$, $\lambda_s^2$ the mean of
+$d_{\mathrm s}^2$, and $S = H^2$ for the triangle smoother $H$.
+
 * Fomel, S. (2007). *Local seismic attributes.* **Geophysics** 72 (3),
   A29-A33.
   doi:[10.1190/1.2437573](https://doi.org/10.1190/1.2437573)
@@ -584,7 +669,7 @@ require *additional* inputs (extended wavefields, model perturbations,
 listed here for completeness:
 
 * Symes, W. W. & Carazzone, J. J. (1991). *Velocity inversion by
-  differential semblance optimisation.* **Geophysics** 56 (5), 654-663.
+  differential semblance optimization.* **Geophysics** 56 (5), 654-663.
   doi:[10.1190/1.1443082](https://doi.org/10.1190/1.1443082)
 * van Leeuwen, T. & Herrmann, F. J. (2013). *Mitigating local minima in
   full-waveform inversion by expanding the search space.* **Geophys.
@@ -630,7 +715,22 @@ For misfits that need extra parameters (`dt`, `epsilon`, `freq_band`,
 
 ## How to cite
 
-> Wang, S. (2026). *sweepx.loss: a PyTorch library of misfit functions for
-> Full Waveform Inversion.*  https://github.com/DeepWave-KAUST/sweepx
+> Wang, S., and Alkhalifah, T. (2026). *sweepx: the SWEEP toolkit for seismic
+> modelling and inversion.* Zenodo.
+> [doi:10.5281/zenodo.24745929](https://doi.org/10.5281/zenodo.24745929)
+
+This is the permanent DOI of sweepx and covers all versions. To refer to one
+release exactly, use that release's DOI from the Zenodo page instead.
+
+```bibtex
+@software{wang2026sweepx,
+  title     = {sweepx: the {SWEEP} toolkit for seismic modelling and inversion},
+  author    = {Wang, Shaowen and Alkhalifah, Tariq},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24745929},
+  url       = {https://doi.org/10.5281/zenodo.24745929},
+}
+```
 
 Per-loss citations: see the DOI links above.

@@ -28,7 +28,13 @@ Equation numbers are those of Yuan et al. (2020).  Gao, Tilmann & Rietbrock
   amplitude (text after eq. 11).  With the absolute `eps` the misfit and its
   gradient decrease when the data amplitude is of the order of `sqrt(eps)` or
   smaller.  `eps=0` gives eq. 14 exactly and is not differentiable where an
-  envelope is zero.
+  envelope is zero.  To follow the paper's water level, set `eps` to
+  (water level × peak amplitude)$^2$: with the default floor and a peak
+  amplitude of 1, samples down to about $10^{-4}$ of the peak enter the
+  misfit, including the record ends,
+  where the periodic Hilbert transform gives a shifted signal the opposite
+  phase over a length equal to the shift, and they can dominate the
+  gradient.
 * The Hilbert transform is an FFT over the whole trace and is periodic in
   time.  No measurement window is applied.
 * `mask` removes samples from the reduction; the exponentiated phase is
@@ -50,6 +56,14 @@ is not convex for large phase differences.
 * The value per sample is at most 2.
 * Reversing the polarity of `syn` rotates $\tilde s$ by $\pi$ and gives a
   large misfit; the envelope misfit does not see it.
+
+## Figures of the paper
+
+[Exponentiated and instantaneous phase](../examples/exponentiated_phase_yuan2020.ipynb) reproduces Figures 2, 4, 5 and A2(d-II) of Yuan et al. (2020) (Figures 2 and A2(d-II) with synthetic traces). As in the paper, the exponentiated-phase misfit of a shifted wavelet decreases beyond a peak while the cross-correlation misfit keeps growing, $e^{i\phi}$ of a noisy signal follows that of the noise-free signal where the arc-tangent phase jumps, and the exponentiated- and instantaneous-phase adjoint sources have their lobes at the same times. `InstantaneousPhaseLoss` wraps the phase difference, so its curve does not grow like the paper's unwrapped one, and the unwrapped phase of the noisy signal is offset differently from the paper's, for a reason not known.
+
+![Misfits of a shifted Ricker wavelet for the cross-correlation traveltime, instantaneous-phase and exponentiated-phase losses](../examples/figures/exponentiated_phase_yuan2020_shift.png)
+
+No figure of Gao et al. (2023) is reproduced: its figures show elastic models, SPECFEM2D waveforms, kernels and inversion results.
 
 ## API
 
@@ -78,6 +92,10 @@ ExponentiatedPhaseLoss(eps=1e-8)(syn, obs)
   hybridization for adjoint waveform tomography.* **Geophys. J. Int.**
   221 (2), 1145-1164.
   doi:[10.1093/gji/ggaa063](https://doi.org/10.1093/gji/ggaa063)
+* Bozdağ, E., Trampert, J. & Tromp, J. (2011). *Misfit functions for full
+  waveform inversion based on instantaneous phase and envelope
+  measurements.* **Geophys. J. Int.** 185 (2), 845-870.
+  doi:[10.1111/j.1365-246X.2011.04970.x](https://doi.org/10.1111/j.1365-246X.2011.04970.x)
 * Gao, Y., Tilmann, F. & Rietbrock, A. (2023). *A review of misfit functions
   for adjoint full waveform inversion in seismology.* **Geophys. J. Int.**
   235 (3), 2794-2827.

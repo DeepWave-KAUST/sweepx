@@ -2,7 +2,9 @@
 
 `OTMFLoss` turns the matching filter between the observed and the synthetic
 trace into a probability distribution and measures its Wasserstein distance
-to a band-limited delta at zero lag (Sun & Alkhalifah 2019b).
+to a band-limited delta at zero lag (Sun & Alkhalifah 2019b).  With
+`stereo > 0` it adds the distance between the filters of neighbouring
+receivers, the stereo OTMF of Sun & Alkhalifah (2019c).
 
 ## Definition
 
@@ -15,6 +17,8 @@ to a band-limited delta at zero lag (Sun & Alkhalifah 2019b).
 | Cumulative distributions | $\Delta(t)$ of the target, $\tilde W(t)$ of $\tilde w$ | eq. 12 |
 | Band-limited target | $\delta_{\mathrm{appro}} = \mathcal F^{-1}\!\left[\dfrac{\lvert\mathcal F[d]\rvert^2}{\lvert\mathcal F[d]\rvert^2 + \epsilon}\right]$ (or a narrow Gaussian) | eq. 13 |
 | Exact delta target | $J_{\mathrm{AWI}} = \int_0^1 (t-0.5)^2\,\tilde w(t)\,dt$ | eq. 20 |
+| Coherence of neighbouring filters | $R_{\mathrm{OTMF}} = \sum_{x_i} W_2^2\bigl(\tilde w(t,x_i), \tilde w(t,x_{i+1})\bigr)$ | Sun & Alkhalifah 2019c, eq. 6 |
+| Stereo OTMF | $J_{\mathrm{SOTMF}} = \sum_{x_i}\bigl[W_2^2(\tilde w(t,x_i), \delta(t)) + l\,W_2^2(\tilde w(t,x_i), \tilde w(t,x_{i+1}))\bigr]$ | 2019c, eq. 7 |
 
 With the defaults the code evaluates eqs. 8, 10, 11 and 13 per trace:
 
@@ -32,7 +36,10 @@ $$
 
 with $S$, $O$ the spectra of the synthetic and observed traces zero-padded to
 `2 * nt` samples, $\epsilon = 0.1$, $\tau$ the lag in seconds and
-$\Delta^{-1}$ the piecewise-linear inverse of the cumulative target.
+$\Delta^{-1}$ the piecewise-linear inverse of the cumulative target.  With
+`stereo = l` each trace $i$ that has a next receiver $j$ adds
+$l\sum_k |\tau_k - \tilde W_j^{-1}(\tilde W_{i,k})|^2\,\tilde w_{i,k}$, the
+same sum with the neighbour's filter in place of the target.
 
 ## Options
 
@@ -44,10 +51,12 @@ $\Delta^{-1}$ the piecewise-linear inverse of the cumulative target.
 | `order=1` | $\sum_i \lvert\tau_i - \Delta^{-1}(\tilde W_i)\rvert\,\tilde w_i$ |
 | `positive`, `c` | `"square"` (eq. 10), `"abs"`, `"linear"`, `"exp"` |
 | `epsilon` | stabiliser relative to the spectral peak (default 0.1) |
+| `stereo` | weight $l$ of the coherence term (Sun & Alkhalifah 2019c, eq. 7); default 0, i.e. OTMF.  The paper uses a narrow Gaussian target: `target="gaussian"` |
 
 `OTMFLoss(direction="syn", target="delta", epsilon=1e-4)` is the moment form
 with the filter divided by the synthetic; it equals twice
-`AWILoss(direction="syn", solver="spectral")`. `sigma` without
+`AWILoss(direction="syn", solver="spectral")`, forward AWI (Warner & Guasch
+2016, eqs. 3–4) with a spectral filter. `sigma` without
 `target="gaussian"` and `c` without `positive="linear"` raise `ValueError`.
 
 ## Differences from the paper
@@ -80,10 +89,20 @@ with the filter divided by the synthetic; it equals twice
 * `reduction="mean"` (default) averages the per-trace values.
 * `mask` is applied as a mute to both traces before the filter is computed;
   traces that are masked everywhere are left out.
-* The stereo regulariser of Sun & Alkhalifah (2019c) is not implemented.
+* `stereo`: the neighbours $x_{i+1}$ are the next receivers of the same
+  shot and component (the "space (offset) direction" of the paper); the
+  last receiver of a line has no coherence term and a pair that contains a
+  trace masked everywhere is left out.  With `order=1` both terms are
+  $W_1$.  The paper gives no value for $l$.
+* A narrow Gaussian target (a few samples) makes the running sum $\Delta$
+  flat in double precision beyond about eight standard deviations; the
+  map $\Delta^{-1}(\tilde W)$ jumps across these flat parts, so the value
+  has small jumps and finite-difference checks fail for such targets.  The
+  constant that the paper adds to the target density would remove the flat
+  parts; it is not added here (see above).
 
-Equation numbers follow the KAUST repository post-prints of Sun & Alkhalifah
-(2019a, 2019b).
+Equation numbers are those of the published versions of Sun & Alkhalifah
+(2019a, 2019b, 2019c).
 
 ## Behaviour for a time shift
 
@@ -95,6 +114,26 @@ offset by the value for identical traces. With `positive="square"` or
 `"abs"` $J$ does not change when either trace is multiplied by a positive
 constant.
 
+The stereo term compares the filters of neighbouring receivers, so it does
+not change $J$ when every trace is shifted by the same amount.  With trace
+$i$ shifted by $s_i$ it adds about $l\sum_i (s_i - s_{i+1})^2$ (`order=2`).
+On three traces shifted by $-s$, $0$ and $s$, `stereo=0.5` multiplies $J$ by
+1.50 to 1.51 for $\lvert s\rvert$ from 0.05 to 0.5 s, against $1 + 0.5 \cdot
+2s^2 / 2s^2 = 1.5$ from eqs. 6-7; with the same shift on every trace the
+factor is 1.000 to 1.007.
+
+## Figures of the paper
+
+[OTMF and AWI for shifted, scaled and polarity-reversed wavelets](../examples/otmf_sun2019.ipynb) reproduces Figures 2 to 8 of Sun & Alkhalifah (2019b). As in the paper, OTMF is zero at zero shift, increases monotonically with the shift and is not changed by an amplitude factor, while $L_2$ has local minima and $L_2$ and OT are flat for large shifts. Steepest descent on OTMF moves a predicted event to the measured arrival time; with one event it does not correct the polarity, with two events it does. The legend of the paper's Figure 4 gives $p(t) = e^{-2\tau} d(t + \tau)$, whereas its panel (a) and its text put the larger wavelet at early times; one of the two is probably a typo, and both give the same misfit curves.
+
+![L2, MF, OT, AWI and OTMF against a time shift](../examples/figures/otmf_sun2019_shift.png)
+
+No figure of Sun & Alkhalifah (2019c) is reproduced: its examples are a Marmousi inversion and offshore field data, with no misfit of single traces. [Stereo optimal transport of the matching filter](../examples/otmf_stereo_sun2019.ipynb) checks eqs. 6-7 instead on a reflection whose 21 traces are delayed by errors of the same size: the same at every offset, growing with offset, and the same values in random order. Without the stereo term the three gathers have the same misfit, 0.999 of $\sum_i s_i^2$. The stereo term adds $l\sum_i (s_i - s_{i+1})^2$ to within 0.3 %: nothing for the constant error, and a hundred times more for the random order than for the error that grows with offset.
+
+![OTMF misfit of three gathers against the stereo weight](../examples/figures/otmf_stereo_sun2019_weight.png)
+
+No figure of Warner & Guasch (2016) is reproduced: its figures show velocity models, shot records and inversion results, none the misfit of single traces.
+
 ## API
 
 ```python
@@ -102,6 +141,7 @@ from sweepx.loss import OTMFLoss, otmf_loss
 OTMFLoss(dt=1e-3)(syn, obs)                                   # eqs. 8, 10, 11, 13
 OTMFLoss(dt=1e-3, target="gaussian", sigma=0.004)(syn, obs)   # Gaussian target
 OTMFLoss(dt=1e-3, direction="syn", target="delta", epsilon=1e-4)(syn, obs)  # moment form
+OTMFLoss(dt=1e-3, target="gaussian", sigma=0.004, stereo=0.5)(syn, obs)      # stereo OTMF
 ```
 
 ## Tests
@@ -109,7 +149,10 @@ OTMFLoss(dt=1e-3, direction="syn", target="delta", epsilon=1e-4)(syn, obs)  # mo
 `tests/loss/test_paper_eqs_mf.py` compares with a numpy evaluation of
 eqs. 8, 10–13 and 20 (default, Gaussian and delta targets, `positive`
 options, the quantile form of $W_1$ and $W_2^2$, zero for identical traces,
-the moment form and its relation to `AWILoss`). `tests/loss/test_otmf.py`
+the moment form and its relation to `AWILoss`) and of eqs. 6–7 of
+Sun & Alkhalifah (2019c) for `stereo` (pairs within a shot and component,
+masked traces left out). `tests/loss/test_gradient_fd.py` checks the
+gradient of the stereo term by finite differences. `tests/loss/test_otmf.py`
 checks amplitude invariance, monotone growth with shift, $J=(\Delta t)^2$ for
 the default, finite-difference gradients of every option, masks and dead
 traces, and parameter validation.
@@ -124,7 +167,7 @@ traces, and parameter validation.
   waveform inversion.* **Geophysics** 84 (6), R923-R945.
   doi:[10.1190/geo2018-0413.1](https://doi.org/10.1190/geo2018-0413.1)
 * Sun, B. & Alkhalifah, T. (2019c). *Stereo optimal transport of the
-  matching filter.* SEG Tech. Progr. Expanded Abstracts, pp. 1505-1509.
+  matching filter.* SEG Tech. Progr. Expanded Abstracts, pp. 1285-1289.
   doi:[10.1190/segam2019-3199662.1](https://doi.org/10.1190/segam2019-3199662.1)
 * Warner, M. & Guasch, L. (2016). *Adaptive waveform inversion: Theory.*
   **Geophysics** 81 (6), R429-R445.

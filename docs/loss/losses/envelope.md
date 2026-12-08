@@ -50,6 +50,18 @@ Not checked against the original paper.
 * $E(t)$ does not change under $d \mapsto -d$, so the envelope misfits do not
   see a polarity reversal.  Use a phase misfit when polarity matters.
 
+## Figures of the papers
+
+[Envelopes of seismic traces and their low frequencies](../examples/envelope_wu2014.ipynb) reproduces Figures 1, 2 and 6 of Wu et al. (2014). As in the paper, the envelope of an amplitude-modulated signal recovers the modulation, its misfit has a single minimum where the $L_2$ misfit has one every carrier period, and the envelope of a wavelet without frequencies below 5 Hz still has a strong low-frequency spectrum. The paper does not give its low-cut filter; the conclusions do not depend on it.
+
+![Amplitude modulation (Wu et al. 2014, Figure 2) and the misfits of L2Loss and EnvelopeLoss against time shift](../examples/figures/envelope_wu2014_shift.png)
+
+[Instantaneous phase and envelope misfits](../examples/inst_phase_bozdag2011.ipynb) reproduces Figures 1 and 5 of Bozdağ et al. (2011) with `EnvelopeLoss(log=True)`. The logarithmic envelope ratio of two Gaussians agrees with Figure 1; the envelope adjoint source of Figure 5 has the signs and order of the paper's lobes but different sizes, as the synthetic pair replaces the paper's seismograms.
+
+[Multiscale SSIM: shift test and local statistics](../examples/ssim_he2026.ipynb) computes the envelope curve of Figure 1 of He et al. (2026) with `EnvelopeLoss()`, which agrees with the paper's.
+
+Chi, Dong & Liu (2014) is not in the reference library, so none of its figures is reproduced.
+
 ## API
 
 ```python
@@ -87,3 +99,6 @@ EnvelopeLoss(p=1)(syn, obs)                  # L1 envelope difference
   envelope objective function without low frequency data.*
   **J. Appl. Geophys.** 109, 36-46.
   doi:[10.1016/j.jappgeo.2014.07.010](https://doi.org/10.1016/j.jappgeo.2014.07.010)
+* He, L., Song, C. & Liu, C. (2026). *SSIM-FWI: Full-waveform inversion based
+  on multiscale structural similarity index measure.* **Geophysics** 91 (5),
+  R225-R243. doi:[10.1190/GEO-2025-0477](https://doi.org/10.1190/GEO-2025-0477)

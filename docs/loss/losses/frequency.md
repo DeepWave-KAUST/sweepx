@@ -173,6 +173,18 @@ Common to the four spectral classes:
   is amplified.  Shin & Cha (2008) mute the field data before the first
   arrival; use `mask` for that.
 
+## Figures of the papers
+
+[Adjoint source and gradient of the frequency-domain L2 misfit](../examples/frequency_l2_pratt1998.ipynb) reproduces Figures 3(e, f) and 4 of Pratt et al. (1998) for their point-diffractor model, and draws the model and the acquisition. As in the paper, the partial derivative seismogram is a diffraction hyperbola, the adjoint source has the opposite polarity, and the first-iteration update is largest at the anomaly. The paper's figures imply different depths of the receivers and of the anomaly; the nearest nodes are used here, and the moveout is close to the paper's.
+
+![First-iteration velocity update for a point diffractor](../examples/figures/frequency_l2_pratt1998_gradient.png)
+
+[Laplace-domain transforms and logarithmic misfits](../examples/laplace_shin2008_2009.ipynb) reproduces Figures 1 and 2 of Shin & Cha (2009) with `LaplaceLogLoss.transform`, and Figures 1, 4 and 5d of Shin & Cha (2008) on a small salt model. As in the paper, the Laplace-domain objective has a single minimum at the true salt velocity, while the 7.5 Hz logarithmic objective has local minima. The paper does not define the dominant frequency of its wavelet; a peak frequency of 7 Hz is used here, and the conclusions do not depend on it.
+
+![Logarithmic frequency-domain and Laplace-domain objectives against salt velocity](../examples/figures/laplace_shin2008_2009_objective.png)
+
+No figure of Shin & Min (2006) or Bednar et al. (2007) is reproduced: their figures show inversions of the Marmousi model and of field data. Bunks et al. (1995) is not in the reference library.
+
 ## API
 
 ```python
@@ -234,6 +246,10 @@ Cha (2009), eqs. 1, 9, 10 by hand in numpy and compares with
   inversion, part 2: phase approach.* **Geophys. Prospect.** 55 (4),
   465-475.
   doi:[10.1111/j.1365-2478.2007.00618.x](https://doi.org/10.1111/j.1365-2478.2007.00618.x)
+* Pyun, S., Shin, C. & Bednar, J. B. (2007). *Comparison of waveform
+  inversion, part 3: amplitude approach.* **Geophys. Prospect.** 55 (4),
+  477-485.
+  doi:[10.1111/j.1365-2478.2007.00619.x](https://doi.org/10.1111/j.1365-2478.2007.00619.x)
 * Shin, C. & Cha, Y. H. (2008). *Waveform inversion in the Laplace
   domain.* **Geophys. J. Int.** 173 (3), 922-931.
   doi:[10.1111/j.1365-246X.2008.03768.x](https://doi.org/10.1111/j.1365-246X.2008.03768.x)

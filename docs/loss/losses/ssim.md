@@ -30,7 +30,16 @@ $\sigma_i = 0.5, 1, 2$ samples.
   does not state the scaling.  Use `normalize=None` to compare the data as
   given; $C_1$ and $C_2$ then have to match the amplitude of the data.
 * The window is truncated at `truncate * max(sigmas)` samples and gathers are
-  zero-padded at their edges.
+  zero-padded at their edges, as in the authors' code; the paper specifies
+  neither.
+
+## Figures of the paper
+
+[Multiscale SSIM: shift test and local statistics](../examples/ssim_he2026.ipynb) reproduces Figures 1, 4 and 5 of He et al. (2026). As in the paper, the multiscale SSIM misfit grows with the shift and levels off without the side minima of $l_2$, the local means and standard deviations of a shot gather are smooth versions of the data, and the peak of the spectrum of the local mean moves to lower frequencies as the window grows. The SSIM curve lies above the paper's, for a reason not known. The text gives a 30 m grid, used here, whereas the axes of the figures correspond to 25 m; one of the two is probably wrong, and the conclusions do not depend on it.
+
+![Normalised misfit against a time shift for l2, envelope, W1 and multiscale SSIM](../examples/figures/ssim_he2026_shift.png)
+
+Wang et al. (2004) is not in the reference library, so none of its figures is reproduced.
 
 ## API
 

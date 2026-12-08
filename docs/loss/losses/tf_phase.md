@@ -11,7 +11,7 @@ synthetic and observed traces, $G = |G|\,e^{i\phi}$.
 
 | Quantity | Formula | Paper |
 |---|---|---|
-| Gabor transform | $\tilde u(t,\omega) = \frac{1}{\sqrt{2\pi}}\int u(\tau)\,h^*(\tau-t)\,e^{-i\omega\tau}d\tau$, $h(t) = (\pi\sigma^2)^{-1/4}e^{-t^2/2\sigma^2}$ | Fichtner et al. 2008, eq. 1 and the text after it |
+| Gabor transform | $\tilde u(t,\omega) = \frac{1}{\sqrt{2\pi}}\int u(\tau)\,h^*(\tau-t)\,e^{-i\omega\tau}d\tau$, $h(t) = (\pi\sigma^2)^{-1/4}e^{-t^2/2\sigma^2}$ | Fichtner et al. 2008, eq. 1 and Section 2.2.3 (the text after eq. 1 prints $(\pi\sigma)^{-1/4}$) |
 | Envelope misfit | $E_e^n = \iint W_e^n\,[\,\lvert\tilde u\rvert - \lvert\tilde u^0\rvert\,]^n\,dt\,d\omega$ | Fichtner et al. 2008, eq. 3a |
 | Phase misfit | $E_p^n = \iint W_p^n\,[\phi - \phi^0]^n\,dt\,d\omega$ | Fichtner et al. 2008, eq. 3b |
 | Phase difference | $\Delta\phi = -i\,\mathrm{Ln}\,\dfrac{\tilde u\,\tilde u^{0*}}{\lvert\tilde u\,\tilde u^{0*}\rvert}\in(-\pi,\pi]$ | Fichtner et al. 2008, eqs. 5-6 |
@@ -32,9 +32,12 @@ synthetic and observed traces, $G = |G|\,e^{i\phi}$.
 | `sigma_samples` | samples | width of the window in samples (default `n_fft / 6` when `sigma` is not given) |
 | `transform_scale` | `"eq1"` (default), `"none"` | with or without the constants of eq. 1 |
 
-`TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude",
-transform_scale="none")` gives $\sum w^2(1-\cos\Delta\phi)$ on the plain
-windowed sum.
+With `phase_measure="cosine"`, `weight="amplitude"` and
+`transform_scale="none"`, the phase term is
+$J_\mathrm{phase} = \sum w^2(1-\cos\Delta\phi)$ on the plain windowed sum.
+The loss equals this sum with `alpha=1.0` and `reduction="sum"`; with the
+defaults `alpha=0.5` and `reduction="mean"` it is
+$\tfrac12\,\mathrm{mean}(J_\mathrm{env}) + \tfrac12\,\mathrm{mean}(J_\mathrm{phase})$ over the points.
 
 Fichtner et al. (2008, Section 2.2.3) recommend $\sigma$ equal to the dominant
 period of the data.  The dominant period is not estimated from the data; pass
@@ -99,6 +102,12 @@ window width in samples.
 * `mask` is applied as a mute to both traces before the transform; traces
   that are masked everywhere are left out of the reduction.
   `reduction="none"` returns `(n_traces, n_fft // 2 + 1, n_frames)`.
+
+## Figures of the paper
+
+[Weighted phase difference in the time-frequency plane](../examples/tf_phase_fichtner2008.ipynb) computes Figures 1 and 2 of Fichtner et al. (2008). As in the paper, the weighted phase difference of the two dispersed wave trains shows a phase advance at low frequencies, a phase delay at high frequencies and a cycle skip near 620 s and 0.09 Hz. These features need the upper limit $2\pi/10$ of the integral of eq. 13; the printed $2\pi/15$ is probably a typo. The amplitudes of the signals differ from the paper's, which does not give their scaling; the sign of the paper's Figure 2 is opposite to that of its Figure 1 and of eqs. 5 and 6, probably a mistake in the figure; and the constant $(\pi\sigma)^{-1/4}$ after eq. 1 is probably a typo for $(\pi\sigma^2)^{-1/4}$.
+
+![Weighted phase difference of the two wave trains of Fichtner et al. (2008), eq. 13](../examples/figures/tf_phase_fichtner2008_weighted_phase.png)
 
 ## Tests
 

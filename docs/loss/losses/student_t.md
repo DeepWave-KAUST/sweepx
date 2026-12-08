@@ -59,6 +59,12 @@ Field data with heavy-tailed noise and an unknown number of bad traces.
 Smaller $\nu$ down-weights large residuals more strongly; large $\nu$
 approaches L2.  `sigma` has to be set from the amplitude of the noise.
 
+## Figures of the paper
+
+[Penalty and influence functions of robust misfits](../examples/robust_brossier2010_aravkin2011.ipynb) reproduces Figure 1 of Aravkin et al. (2011): the Student's t density with $\nu = 1$, its negative log-likelihood (`StudentTLoss(nu=1, sigma=1)`) and its influence function, next to the Gaussian and Laplace cases, in agreement with the paper. The influence function of the figure is the derivative of eq. 7; the coefficient $(s+l)/2$ of eq. 9 is probably a typo for $s + l$.
+
+No figure of Aravkin, Burke & Friedlander (2013) is reproduced: its figures show value functions, sketches of penalties without scales and sparse-signal recoveries.
+
 ## API
 
 ```python

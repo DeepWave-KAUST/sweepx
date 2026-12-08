@@ -44,6 +44,14 @@ elastic FWI.
 
 Equation numbers of Aravkin et al. (2011) follow the SLIM author version.
 
+## Figures of the papers
+
+[Penalty and influence functions of robust misfits](../examples/robust_brossier2010_aravkin2011.ipynb) reproduces Figure 1 of Brossier et al. (2010), where `HybridL1L2Loss(delta=1)` gives the hybrid criterion and its residual source term next to the $\ell_2$, $\ell_1$ and Huber criteria, in agreement with the paper. The same page draws $\varphi_{HS}$ of Charbonnier et al. (1997, Table I), which equals twice `PseudoHuberLoss(delta=1)` and `HybridL1L2Loss(delta=1)`.
+
+![L2, L1, Huber and hybrid criteria and their residual source terms](../examples/figures/robust_brossier2010_aravkin2011_criteria.png)
+
+The figures of Bube & Langan (1997) are tomography results; none is reproduced.
+
 ## API
 
 ```python
@@ -66,6 +74,10 @@ loss = HybridL1L2Loss(delta=0.5)(syn, obs)
 * Bube, K. P. & Langan, R. T. (1997). *Hybrid l1/l2 minimization with
   applications to tomography.* **Geophysics** 62 (4), 1183-1195.
   doi:[10.1190/1.1444219](https://doi.org/10.1190/1.1444219)
+* Charbonnier, P., Blanc-Feraud, L., Aubert, G. & Barlaud, M. (1997).
+  *Deterministic edge-preserving regularization in computed imaging.*
+  **IEEE Trans. Image Process.** 6 (2), 298-311.
+  doi:[10.1109/83.551699](https://doi.org/10.1109/83.551699)
 * Brossier, R., Operto, S. & Virieux, J. (2010). *Which data residual norm
   for robust elastic frequency-domain full waveform inversion?*
   **Geophysics** 75 (3), R37-R46.
