@@ -57,6 +57,7 @@ from .frequency import (
 )
 from .gsot import GSOTLoss, gsot_loss
 from .huber import HuberLoss, PseudoHuberLoss, huber_loss, pseudo_huber_loss
+from .hv import FrequencyHVLoss, HVLoss, frequency_hv_loss, hv_distance, hv_loss
 from .hybrid_l1l2 import HybridL1L2Loss, hybrid_l1l2_loss
 from .inst_phase import (
     EnvelopePhaseLoss,
@@ -127,11 +128,13 @@ __all__ = [
     "ExponentiatedPhaseLoss",
     "FrequencyAmplitudeLoss",
     "FrequencyDomainL2Loss",
+    "FrequencyHVLoss",
     "FrequencyPhaseLoss",
     "GemanMcClureLoss",
     "GlobalCorrelationLoss",
     "GSOTLoss",
     "HuberLoss",
+    "HVLoss",
     "HybridL1L2Loss",
     "InstantaneousPhaseLoss",
     "JensenShannonLoss",
@@ -174,11 +177,14 @@ __all__ = [
     "exponentiated_phase_loss",
     "frequency_amplitude_loss",
     "frequency_domain_l2_loss",
+    "frequency_hv_loss",
     "frequency_phase_loss",
     "geman_mcclure_loss",
     "global_correlation_loss",
     "gsot_loss",
     "huber_loss",
+    "hv_distance",
+    "hv_loss",
     "hybrid_l1l2_loss",
     "instantaneous_phase_loss",
     "jensen_shannon_loss",

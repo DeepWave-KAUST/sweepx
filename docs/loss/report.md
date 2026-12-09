@@ -23,11 +23,11 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 | **E.** Frequency / Laplace domain           | freq-L2 (Pratt; frequency-weighted ω-FWI), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
 | **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch; MSWI of Symes), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
-| **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier) |
+| **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier), HV metric in time and frequency (Han-Slepčev-Yang; Neumann-Yang; Zeng et al.) |
 | **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
 | **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **47 PyTorch loss classes** implementing **≈ 55 named misfits**
+A total of **49 PyTorch loss classes** implementing **≈ 57 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -702,6 +702,35 @@ that gradient is not the derivative of the value.
   optimal transport: translation invariant Sinkhorn and 1-D Frank-Wolfe.*
   **AISTATS 2022**, PMLR 151, 4995-5021.
   arXiv:[2201.00730](https://arxiv.org/abs/2201.00730)
+
+### H.7 HV metric — `HVLoss`, `FrequencyHVLoss`
+
+Signed signals are compared by the cheapest path that moves one into the
+other along $x \in [0, 1]$ with velocity $v$ and changes its value at rate
+$z$:
+
+$$
+d_\mathrm{HV}^2(f_0, f_1) = \min_{f_t + f_xv = z}\tfrac12\int_0^1\!\!\int_0^1
+\kappa v^2 + \lambda v_x^2 + \varepsilon v_{xx}^2 + z^2\,dx\,dt,\qquad
+\frac{\partial d_\mathrm{HV}^2}{\partial f_0} = -z(x, 0),
+$$
+
+solved by the alternating scheme of Han et al. (2024, section 4).
+`FrequencyHVLoss` sums the metric of the real and imaginary parts of the
+spectra along the receiver axis (Zeng et al. 2025).  The damped iteration
+stops before the discrete path is stationary, so $-z(x,0)\,\Delta x$ is
+only close to the derivative of the returned value.
+
+* Han, R., Slepčev, D. & Yang, Y. (2024). *HV geometry for signal
+  comparison.* **Q. Appl. Math.** 82 (2), 391-430.
+  doi:[10.1090/qam/1672](https://doi.org/10.1090/qam/1672)
+* Neumann, M. & Yang, Y. (2026). *HV metric for time-domain full-waveform
+  inversion.* **Res. Math. Sci.** 13, 73.
+  doi:[10.1007/s40687-026-00653-8](https://doi.org/10.1007/s40687-026-00653-8)
+* Zeng, Z., Neumann, M. & Yang, Y. (2025). *Robust frequency domain
+  full-waveform inversion via HV-geometry.* **IEEE Trans. Comput.
+  Imaging** 11, 1271-1282.
+  doi:[10.1109/TCI.2025.3608969](https://doi.org/10.1109/TCI.2025.3608969)
 
 ---
 

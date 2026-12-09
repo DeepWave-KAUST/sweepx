@@ -211,6 +211,10 @@ author.
   133-148.
   doi:[10.4310/MAA.2019.v26.n2.a3](https://doi.org/10.4310/MAA.2019.v26.n2.a3)
   (`Wasserstein1Loss(positive="mainini")`, eqs. 16-20)
+* Han, R., Slepčev, D. & Yang, Y. (2024). *HV geometry for signal
+  comparison.* **Q. Appl. Math.** 82 (2), 391-430.
+  doi:[10.1090/qam/1672](https://doi.org/10.1090/qam/1672)
+  (`HVLoss`, eqs. 50-61 and algorithms 2-4)
 * Li, D., Lamoureux, M. P. & Liao, W. (2022). *Application of an
   unbalanced optimal transport distance and a mixed L1/Wasserstein
   distance to full waveform inversion.* **Geophys. J. Int.** 230 (2),
@@ -227,6 +231,10 @@ author.
   full-waveform inversion: A graph-space transform approach.*  **Geophysics**
   83 (5), R515-R540.
   doi:[10.1190/geo2017-0807.1](https://doi.org/10.1190/geo2017-0807.1)
+* Neumann, M. & Yang, Y. (2026). *HV metric for time-domain full-waveform
+  inversion.* **Res. Math. Sci.** 13, 73.
+  doi:[10.1007/s40687-026-00653-8](https://doi.org/10.1007/s40687-026-00653-8)
+  (`HVLoss`, eqs. 7 and 13)
 * Qiu, L. (2021). *Analysis of seismic inversion with optimal
   transportation and softplus encoding.* **Inverse Problems** 37 (9),
   095004. doi:[10.1088/1361-6420/ac1511](https://doi.org/10.1088/1361-6420/ac1511)
@@ -235,6 +243,11 @@ author.
   optimal transport and the quadratic Wasserstein metric to full-waveform
   inversion.*  **Geophysics** 83 (1), R43-R62.
   doi:[10.1190/geo2016-0663.1](https://doi.org/10.1190/geo2016-0663.1)
+* Zeng, Z., Neumann, M. & Yang, Y. (2025). *Robust frequency domain
+  full-waveform inversion via HV-geometry.* **IEEE Trans. Comput.
+  Imaging** 11, 1271-1282.
+  doi:[10.1109/TCI.2025.3608969](https://doi.org/10.1109/TCI.2025.3608969)
+  (`FrequencyHVLoss`, section II-F)
 * Zhou, D., Chen, J., Wu, H., Yang, D. & Qiu, L. (2023). *The
   Wasserstein-Fisher-Rao metric for waveform based earthquake location.*
   **J. Comput. Math.** 41 (3), 437-457.
@@ -351,6 +364,10 @@ completeness:
   application to a seismic imaging inverse problem.* **Inverse
   Problems** 35 (8), 085001.
   doi:[10.1088/1361-6420/ab206f](https://doi.org/10.1088/1361-6420/ab206f)
+* Miller, M. I. & Younes, L. (2001). *Group actions, homeomorphisms, and
+  matching: a general framework.* **Int. J. Comput. Vis.** 41, 61-84.
+  doi:[10.1023/A:1011161132514](https://doi.org/10.1023/A:1011161132514)
+  (the geometry behind the HV metric)
 * Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for entropy
   regularized transport problems.* **SIAM J. Sci. Comput.** 41 (3),
   A1443-A1481.

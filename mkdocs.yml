@@ -369,6 +369,7 @@ nav:
         - Unbalanced OT, WFR, mixed L1/W2 (Li 2022, Zhou 2023): loss/losses/unbalanced_ot.md
         - Graph-space OT (Métivier 2019): loss/losses/gsot.md
         - Bounded KR norm (Métivier 2016): loss/losses/kr.md
+        - HV metric (Han 2024, Neumann 2026, Zeng 2025): loss/losses/hv.md
         - Soft-DTW (Cuturi-Blondel 2017): loss/losses/soft_dtw.md
         - Dynamic time warping (Sakoe-Chiba 1978): loss/losses/dtw.md
         - Dynamic-warping traveltime (Ma-Hale 2013): loss/losses/dynamic_warping.md
@@ -405,6 +406,7 @@ nav:
         - Unbalanced OT and mixed L1/W2, Li et al. 2022: loss/examples/unbalanced_ot_li2022.ipynb
         - Graph-space OT, Métivier et al. 2018, 2019: loss/examples/gsot_metivier2018_2019.ipynb
         - Bounded KR norm, Métivier et al. 2016: loss/examples/kr_metivier2016.ipynb
+        - HV metric, Neumann & Yang 2026, Zeng et al. 2025: loss/examples/hv_neumann2026_zeng2025.ipynb
         - Soft-DTW, Chen et al. 2022: loss/examples/soft_dtw_chen2022.ipynb
         - Dynamic warping, Hale 2013, Ma & Hale 2013: loss/examples/dynamic_warping_hale2013_ma2013.ipynb
         - Multiscale SSIM, He et al. 2026: loss/examples/ssim_he2026.ipynb

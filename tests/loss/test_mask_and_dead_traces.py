@@ -44,6 +44,10 @@ WHOLE_GATHER_ITERATIVE = {"KantorovichRubinsteinLoss"}
 # trace still takes part in the maximum of its neighbour, so the masked value
 # is not the value on the remaining traces.
 RECEIVER_POOLING = {"MaxPoolEnvelopeLoss"}
+# Losses that compare signals along the receiver axis (Zeng et al. 2025): a
+# muted trace is a zero sample of that signal, so the masked value is not the
+# value on the remaining traces.
+RECEIVER_AXIS = {"FrequencyHVLoss"}
 
 
 def _ricker(t0: float, f: float = 12.0) -> torch.Tensor:
@@ -84,6 +88,8 @@ def _make(name: str, **kw):
         kw.setdefault("ref_trace", 0)  # no default reference trace
     if name == "MaxPoolEnvelopeLoss":
         kw.setdefault("q", 2)         # the default q = 10 needs more than 10 receivers
+    if name in ("HVLoss", "FrequencyHVLoss"):
+        kw.setdefault("n_path", 10)   # no default number of path steps
     return cls(**kw)
 
 
@@ -97,7 +103,7 @@ def test_zero_mask_gives_zero_loss_and_gradient(name, data):
     syn, obs = data
     syn = syn.clone().requires_grad_(True)
     loss = _make(name, mask=torch.zeros_like(obs))(syn, obs)
-    assert float(loss) == 0.0
+    assert float(loss.detach()) == 0.0
     (g,) = torch.autograd.grad(loss, syn, allow_unused=True)
     assert g is None or (torch.isfinite(g).all() and float(g.abs().max()) == 0.0)
 
@@ -107,7 +113,7 @@ def test_masked_traces_do_not_contribute(name, data):
     syn, obs = data
     m = torch.ones_like(obs)
     m[:, :, 2:] = 0
-    if name not in WHOLE_GATHER_ITERATIVE | RECEIVER_POOLING:
+    if name not in WHOLE_GATHER_ITERATIVE | RECEIVER_POOLING | RECEIVER_AXIS:
         masked = _make(name, mask=m, reduction="sum")(syn, obs)
         subset = _make(name, reduction="sum")(syn[:, :, :2], obs[:, :, :2])
         assert float(masked) == pytest.approx(float(subset), rel=1e-9, abs=1e-12)

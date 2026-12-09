@@ -30,6 +30,12 @@ LOSSES = sorted(
     # gradient of the regularised dual (Li et al. 2022, algorithm 1 and eq.
     # 24), which is not its derivative; checked in test_paper_eqs_uot.py.
     and n != "MixedL1WassersteinLoss"
+    # The HV gradient -z(x, 0) dx is the derivative of the minimum action
+    # (Neumann & Yang 2026, eq. 13); the damped iteration of Han et al.
+    # (2024) stops before the discrete path is stationary, so it agrees with
+    # finite differences only to a few per cent; checked sample by sample
+    # and in the L2 limit in test_paper_eqs_hv.py.
+    and n not in ("HVLoss", "FrequencyHVLoss")
 )
 # L1 has a kink at zero residual; every other loss is smooth at the test point.
 RTOL = {"SinkhornLoss": 1e-4}

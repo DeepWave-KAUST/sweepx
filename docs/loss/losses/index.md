@@ -11,7 +11,7 @@
 | **E.  Travel-time / warping** | cross-correlation travel-time, local traveltime, soft-DTW (with the penalty of Chen et al. 2022), dynamic time warping (Sakoe–Chiba), dynamic-warping traveltime (Ma–Hale) |
 | **F.  Convolution / matching-filter** | AWI (and MSWI), deconvolution-based, deconvolution of damped data, OT of the matching filter (OTMF), stereo OTMF, adaptive matching filter (AMF) |
 | **G.  Normalized integration method (NIM)** | NIM / CDF L2 |
-| **H.  Optimal transport and divergences** | trace-by-trace 1-D W1 (with the signed Mainini form), W2 via CDF (with separate parts and softplus encoding), Sinkhorn, unbalanced OT, Wasserstein-Fisher-Rao, mixed L1/W2, GSOT, bounded Kantorovich-Rubinstein norm on whole gathers, Jensen–Shannon divergence |
+| **H.  Optimal transport and divergences** | trace-by-trace 1-D W1 (with the signed Mainini form), W2 via CDF (with separate parts and softplus encoding), Sinkhorn, unbalanced OT, Wasserstein-Fisher-Rao, mixed L1/W2, GSOT, bounded Kantorovich-Rubinstein norm on whole gathers, HV metric (time domain and complex spectra along receivers), Jensen–Shannon divergence |
 
 Each subsection on the left-hand sidebar gives the formula, the canonical
 reference (with DOI) and the tests we ship.
