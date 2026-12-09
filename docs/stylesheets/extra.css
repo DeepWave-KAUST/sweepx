@@ -2970,3 +2970,40 @@ html[data-sweep-d],
 [data-sweep-d] .sweep-new__desc code {
   font-size: 0.92em;
 }
+
+/* Feedback banner on the home page, under What's new: one line that links to
+   the Feedback tab (Giscus comments). Same paper/rule/accent as the cards. */
+[data-sweep-d] .sweep-ask-wrap {
+  max-width: 1180px;
+  margin: 0 auto 2.6rem;
+  padding: 0 1.5rem;
+}
+[data-sweep-d] .sweep-ask {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  text-align: left;
+  padding: 0.85rem 1.2rem;
+  background: var(--sw-paper);
+  border: 1px solid var(--sw-rule);
+  border-radius: 14px;
+  color: inherit !important;
+  font-size: 0.8rem;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+[data-sweep-d] .sweep-ask:hover {
+  border-color: var(--sw-accent);
+  box-shadow: 0 10px 24px -16px rgba(0,0,0,0.35);
+}
+[data-sweep-d] .sweep-ask__link {
+  flex: none;
+  font-weight: 600;
+  color: var(--sw-accent);
+}
+@media (max-width: 760px) {
+  [data-sweep-d] .sweep-ask {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

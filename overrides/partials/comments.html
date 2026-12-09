@@ -1,0 +1,48 @@
+{#- Giscus comments (GitHub Discussions of DeepWave-KAUST/sweepx, category
+    Announcements, so only maintainers and the giscus app open threads and
+    readers reply in them). Shown on pages whose front matter sets
+    `comments: true`; every such page shares the one thread named by
+    data-term. The theme follows Material's palette toggle. -#}
+{% if page.meta.comments %}
+  <h2 id="__comments">{{ lang.t("meta.comments") }}</h2>
+  <script src="https://giscus.app/client.js"
+          data-repo="DeepWave-KAUST/sweepx"
+          data-repo-id="R_kgDOSiQ8Aw"
+          data-category="Announcements"
+          data-category-id="DIC_kwDOSiQ8A84DNFOw"
+          data-mapping="specific"
+          data-term="Feature requests and feedback"
+          data-strict="1"
+          data-reactions-enabled="1"
+          data-emit-metadata="0"
+          data-input-position="top"
+          data-theme="preferred_color_scheme"
+          data-lang="en"
+          data-loading="lazy"
+          crossorigin="anonymous"
+          async>
+  </script>
+  <script>
+    (function () {
+      function giscusTheme() {
+        var palette = __md_get("__palette");
+        if (palette && typeof palette.color === "object")
+          return palette.color.scheme === "slate" ? "transparent_dark" : "light";
+        return null;
+      }
+      var giscus = document.querySelector("script[src*=giscus]");
+      var theme = giscusTheme();
+      if (theme) giscus.setAttribute("data-theme", theme);
+      document.addEventListener("DOMContentLoaded", function () {
+        var ref = document.querySelector("[data-md-component=palette]");
+        if (!ref) return;
+        ref.addEventListener("change", function () {
+          var theme = giscusTheme(), frame = document.querySelector(".giscus-frame");
+          if (theme && frame)
+            frame.contentWindow.postMessage({ giscus: { config: { theme: theme } } },
+                                            "https://giscus.app");
+        });
+      });
+    })();
+  </script>
+{% endif %}
