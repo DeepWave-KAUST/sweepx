@@ -53,7 +53,20 @@ the normalised traces :math:`\\hat a = a/\\|a\\|_1`, :math:`\\hat b = b/\\|b\\|_
     \\quad\\text{(eq. 22)},
 
 with :math:`W_2^2` evaluated by the balanced Sinkhorn algorithm (their
-algorithm 1); :class:`MixedL1WassersteinLoss` returns it.
+algorithm 1) as the transport cost :math:`\\langle P_\\varepsilon, C\\rangle`
+of the regularised plan :math:`P_\\varepsilon`, and the gradient
+
+.. math::
+
+    \\nabla E_m = D_{\\hat a}^T \\nabla W_2^2(\\hat a, \\hat b)
+        + 2\\lambda_m (\\|a\\|_1 - \\|b\\|_1)\\mathbf 1
+    \\quad\\text{(eq. 24)},
+    \\qquad (D_{\\hat a})_{ij} = \\partial \\hat a_i / \\partial a_j
+    \\quad\\text{(eq. 25)},
+
+with :math:`\\nabla W_2^2 = \\varepsilon \\log u` the potential of
+algorithm 1 (its mean, which algorithm 1 subtracts, drops out after
+:math:`D_{\\hat a}^T`); :class:`MixedL1WassersteinLoss` returns them.
 
 :class:`UnbalancedSinkhornLoss` evaluates, per trace, the entropy-regularised problem with the
 entropy of the plan relative to the counting measure,
@@ -134,12 +147,14 @@ Differences from the papers
 * Trace by trace.  Sections 4.2 and 5 of Li et al. (2022) treat a whole
   shot gather as one measure in (time, receiver) with a separable kernel
   (their appendix C); here each trace is a separate 1-D measure.
-* ``MixedL1WassersteinLoss``: :math:`W_2^2` is the regularised dual value
-  of :class:`~sweepx.loss.SinkhornLoss`'s solver (without debiasing), where
-  algorithm 1 returns :math:`\\langle P_\\varepsilon, C\\rangle`.  The dual
-  value is smallest for a slightly narrower trace than the observed one:
-  for the dilated wavelets of Li et al. (2022), Fig. 5, its minimum is
-  below the true width, while that of the paper is at it.  The masses
+* ``MixedL1WassersteinLoss``: as in the paper, the value is the transport
+  cost :math:`\\langle P_\\varepsilon, C\\rangle` and the gradient that of
+  the regularised dual (the potential), which is not the derivative of the
+  value: the two differ by the derivative of the entropy of the plan, so
+  the gradient does not pass a finite-difference check against the value
+  and a line search sees a slightly different function.  Eq. 24 writes
+  :math:`(D_{\\hat a})\\nabla W_2^2`; the chain rule needs the transpose,
+  used here.  The masses
   are sums of samples without :math:`\\Delta t`, so ``lam`` depends on the
   number of samples and on the amplitude; the examples of the paper use
   :math:`\\lambda_m` from :math:`10^{-10}` to :math:`10^{-20}`.
@@ -172,7 +187,7 @@ import torch
 
 from ._utils import positive_transform
 from .base import BaseFWILoss
-from .sinkhorn import _entropic_ot, _log_sum_exp
+from .sinkhorn import _log_sum_exp, _sinkhorn_potentials
 
 
 def _unbalanced_potentials(
@@ -363,8 +378,11 @@ class MixedL1WassersteinLoss(BaseFWILoss):
     """Mixed L1/Wasserstein misfit of Li et al. (2022), eq. 22.
 
     :math:`W_2^2` between the traces scaled to unit mass plus
-    :math:`\\lambda_m` times the squared difference of their masses.  See
-    the module docstring for the differences from the paper.
+    :math:`\\lambda_m` times the squared difference of their masses.
+    :math:`W_2^2` is the transport cost of the regularised plan
+    (algorithm 1) and the gradient that of eq. 24, which is not the
+    derivative of the value.  See the module docstring for the differences
+    from the paper.
 
     Parameters
     ----------
@@ -425,8 +443,8 @@ class MixedL1WassersteinLoss(BaseFWILoss):
         mb = b.sum(dim=-1, keepdim=True)
         t = torch.linspace(0.0, 1.0, nt, device=s.device, dtype=s.dtype)
         C = (t.unsqueeze(0) - t.unsqueeze(1)) ** 2
-        w2, ok = _entropic_ot(a / ma.clamp_min(1e-30), b / mb.clamp_min(1e-30), C,
-                              self.epsilon, self.max_iter, self.tol)  # eq. 20, algorithm 1
+        w2, ok = _transport_cost(a / ma.clamp_min(1e-30), b / mb.clamp_min(1e-30), C,
+                                 self.epsilon, self.max_iter, self.tol)  # eq. 20, algorithm 1
         if not ok:
             warnings.warn(
                 f"MixedL1WassersteinLoss: Sinkhorn not converged to tol={self.tol:g} "
@@ -439,6 +457,24 @@ class MixedL1WassersteinLoss(BaseFWILoss):
         per_trace = (w2 * duration * duration
                      + self.lam * (ma - mb).squeeze(-1) ** 2)       # eq. 22
         return self._reduce_traces(per_trace, _index, _ntr)
+
+
+def _transport_cost(p, q, C, epsilon, max_iter, tol):
+    """Transport cost of the regularised plan, with the gradient of the potentials.
+
+    Li et al. (2022), algorithm 1: the value is
+    :math:`\\langle P_\\varepsilon, C\\rangle` with
+    :math:`P_\\varepsilon = \\exp((f_i + g_j - C_{ij})/\\varepsilon)`, and the
+    derivative with respect to ``p`` is the potential ``f`` (``g`` for ``q``),
+    the gradient of the algorithm.  It is not the derivative of the value.
+    """
+    with torch.no_grad():
+        f, g, converged = _sinkhorn_potentials(p, q, C, epsilon, max_iter, tol)
+        plan = torch.exp((f.unsqueeze(-1) + g.unsqueeze(-2) - C) / epsilon)
+        cost = (plan * C).sum(dim=(-2, -1))
+    dual = (f * p).sum(dim=-1) + (g * q).sum(dim=-1)
+    # dual - dual.detach() is exactly zero and carries the derivative f, g.
+    return cost + (dual - dual.detach()), converged
 
 
 def _check_common(positive, c, beta, dt, max_iter, tol) -> None:

@@ -26,6 +26,10 @@ LOSSES = sorted(
     # constant; its gradient is the adjoint source of Ma & Hale (2013, eq.
     # A-7), checked in test_paper_eqs_dtw.py.
     and n != "DynamicWarpingTraveltimeLoss"
+    # The mixed misfit returns the transport cost <P_eps, C> with the
+    # gradient of the regularised dual (Li et al. 2022, algorithm 1 and eq.
+    # 24), which is not its derivative; checked in test_paper_eqs_uot.py.
+    and n != "MixedL1WassersteinLoss"
 )
 # L1 has a kink at zero residual; every other loss is smooth at the test point.
 RTOL = {"SinkhornLoss": 1e-4}
@@ -110,8 +114,6 @@ OPTIONS = [
     ("UnbalancedSinkhornLoss", {"cost": "wfr", "gamma": 0.03, "positive": "square",
                                 "epsilon": 0.05, "tol": 1e-12, "max_iter": 50000}),
     ("UnbalancedSinkhornLoss", {"positive": "exp", "c": 1.5, "rho": 0.1,
-                                "tol": 1e-12, "max_iter": 50000}),
-    ("MixedL1WassersteinLoss", {"positive": "exp", "c": 1.0, "lam": 1e-3,
                                 "tol": 1e-12, "max_iter": 50000}),
     ("SourceIndependentCorrelationLoss", {"ref_trace": [2], "offset_one": True}),
     ("MaxPoolEnvelopeLoss", {"q": 2, "patch": (8, 1), "reduction": "sum"}),

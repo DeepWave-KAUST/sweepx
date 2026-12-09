@@ -685,7 +685,10 @@ solved with entropic regularisation by the scaling algorithm (Li et al.
 2022, algorithm 2).  `cost="wfr"` uses
 $c = -\log\cos_+^2(|x-y|/2\gamma)$ with KL weight 1 (Zhou et al. 2023).
 The mixed misfit compares shape and mass separately:
-$E_m = W_2^2(a/\|a\|_1, b/\|b\|_1) + \lambda_m(\|a\|_1 - \|b\|_1)^2$.
+$E_m = W_2^2(a/\|a\|_1, b/\|b\|_1) + \lambda_m(\|a\|_1 - \|b\|_1)^2$,
+with $W_2^2$ the transport cost $\langle P_\varepsilon, C\rangle$ of the
+Sinkhorn plan and the gradient of eq. 24 (the potential), as in the paper;
+that gradient is not the derivative of the value.
 
 * Li, D., Lamoureux, M. P. & Liao, W. (2022). *Application of an
   unbalanced optimal transport distance and a mixed L1/Wasserstein

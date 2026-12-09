@@ -7,7 +7,8 @@ against the equations of their papers.
 * ``cost="wfr"``: cost of Zhou et al. (2023), eq. 3.4, and their regularised
   dual, eq. 3.8.
 * :class:`MixedL1WassersteinLoss`: Li et al. (2022), eqs. 20-22, with the
-  balanced Sinkhorn algorithm (their algorithm 1), and the gradient of eq. 24.
+  transport cost of the balanced Sinkhorn algorithm (their algorithm 1), and
+  the gradient of eq. 24.
 """
 from __future__ import annotations
 
@@ -60,7 +61,7 @@ def test_uot_matches_algorithm_2(eps, rho):
     loss = UnbalancedSinkhornLoss(epsilon=eps, rho=rho, positive="linear", c=c, dt=DT,
                                   tol=1e-13, max_iter=20000, reduction="sum")
     val = loss(syn, torch.tensor(o))
-    assert float(val) == pytest.approx(primal, rel=1e-9)
+    assert float(val.detach()) == pytest.approx(primal, rel=1e-9)
     # Gradient of algorithm 2: eps_u (1 - u^(-eps / eps_u)); da/ds = 1 for d + c.
     (grad,) = torch.autograd.grad(val, syn)
     np.testing.assert_allclose(grad.numpy(), rho * (1 - u ** (-eps / rho)), rtol=1e-8, atol=1e-12)
@@ -120,17 +121,18 @@ def test_mixed_matches_eq22_and_eq24(pos, c):
     K = np.exp(-C / eps)
     u, v = _scaling(a / ma, b / mb, K, 1.0, 20000)   # algorithm 1 on the normalised measures (eq. 20)
     P = u[:, None] * K * v[None, :]
-    w2 = float((P * C).sum()) + eps * float((P * (np.log(P) - 1)).sum())
+    w2 = float((P * C).sum())                        # algorithm 1: <P_eps, C>
     ref = w2 + lam * (ma - mb) ** 2                  # eq. 22
     syn = torch.tensor(s, requires_grad=True)
     loss = MixedL1WassersteinLoss(lam=lam, epsilon=eps, positive=pos, c=c, dt=DT,
                                   tol=1e-13, max_iter=20000, reduction="sum")
     val = loss(syn, torch.tensor(o))
     assert float(val) == pytest.approx(ref, rel=1e-9)
-    # eq. 24 with the chain rule of the encoding: dE/da_j = (f_j - <f, a_hat>) / |a|_1
-    # + 2 lam (|a|_1 - |b|_1), f = eps log u the potential of W2^2.
-    f = eps * np.log(u)
-    dEda = (f - (f * a / ma).sum()) / ma + 2 * lam * (ma - mb)
+    # Algorithm 1: grad W2^2 = eps log u - mean(eps log u); eq. 24 with the
+    # transposed Jacobian of eq. 25, then the chain rule of the encoding.
+    gw = eps * np.log(u) - eps * np.log(u).mean()
+    Da = np.eye(NT) / ma - a[:, None] / ma ** 2      # eq. 25, (D)_ij = d a_hat_i / d a_j
+    dEda = Da.T @ gw + 2 * lam * (ma - mb)           # eq. 24
     dads = np.ones_like(a) if pos == "linear" else c * a
     (grad,) = torch.autograd.grad(val, syn)
     np.testing.assert_allclose(grad.numpy(), dEda * dads, rtol=1e-7, atol=1e-12)

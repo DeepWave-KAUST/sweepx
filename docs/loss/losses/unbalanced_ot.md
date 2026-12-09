@@ -23,6 +23,8 @@ samples at times $t_i$.
 | WFR cost | $c(x,y) = -\log\cos_+^2\bigl(\lvert x-y\rvert/(2\gamma)\bigr)$, $\cos_+(z) = 0$ for $z \ge \pi/2$ | Zhou et al. 2023, eqs. 3.3-3.4 |
 | WFR metric | the problem above with KL weight 1 and this cost, times $2\gamma^2$ | eqs. 3.7-3.8 |
 | Mixed L1/W2 | $E_m = W_2^2(\hat a, \hat b) + \lambda_m(\lVert a\rVert_1 - \lVert b\rVert_1)^2$, $\hat a = a/\lVert a\rVert_1$ | Li et al. 2022, eqs. 20-22 |
+| $W_2^2$ of the mixed misfit | $\langle P_\varepsilon, C\rangle$, $P_\varepsilon = \mathrm{diag}(u)K\mathrm{diag}(v)$ of the balanced Sinkhorn iteration | algorithm 1 |
+| Gradient of the mixed misfit | $\nabla E_m = D_{\hat a}^T\,\varepsilon\log u + 2\lambda_m(\lVert a\rVert_1 - \lVert b\rVert_1)\mathbf 1$, $(D_{\hat a})_{ij} = \partial\hat a_i/\partial a_j$ | algorithm 1, eqs. 24-25 |
 
 `UnbalancedSinkhornLoss` returns, per trace, the regularised dual
 
@@ -83,9 +85,14 @@ gradient of algorithm 2.
   (2022).
 * Sections 4.2 and 5 of Li et al. (2022) treat a whole shot gather as one
   measure in (time, receiver); here each trace is a separate 1-D measure.
-* `MixedL1WassersteinLoss`: $W_2^2$ is the regularised dual value of the
-  solver of [`SinkhornLoss`](sinkhorn.md) (without debiasing), where
-  algorithm 1 returns $\langle P_\varepsilon, C\rangle$.  The masses are
+* `MixedL1WassersteinLoss`: as in the paper, $W_2^2$ is the transport cost
+  $\langle P_\varepsilon, C\rangle$ and its gradient is the potential of
+  the regularised problem, which is not the derivative of the value: the
+  two differ by the derivative of the entropy of the plan.  The gradient
+  therefore does not pass a finite-difference check against the value, and
+  a line search sees a slightly different function from the one the
+  gradient describes.  Eq. 24 writes $(D_{\hat a})\nabla W_2^2$; the chain
+  rule needs the transpose, used here.  The masses are
   sums of samples without $\Delta t$, so `lam` depends on the number of
   samples and on the amplitude; the examples of the paper use $\lambda_m$
   from $10^{-10}$ to $10^{-20}$.
@@ -105,7 +112,7 @@ gradient of algorithm 2.
 
 ## Figures of the papers
 
-[Unbalanced and mixed L1/Wasserstein misfits of a dilated wavelet](../examples/unbalanced_ot_li2022.ipynb) reproduces Figure 5 of Li et al. (2022): the misfit between a wavelet and the same wavelet with another width, for the linear and exponential normalisations and three values of $k$. As in the paper, the minimum of the UOT distance moves to smaller widths as $k$ grows with the linear normalisation and towards the true width with the exponential one. The curves of the mixed distance do not match: in the paper all their minima are at the true width, while here they move like those of the UOT distance. The $W_2^2$ term here is the regularised dual value, which is smallest for a slightly narrower wavelet; the transport cost $\langle P_\varepsilon, C\rangle$ of algorithm 1 of the paper and the debiased Sinkhorn divergence both have their minimum at the true width. The page uses 501 samples instead of 1001 to keep the run time short. Figure 3 (time shifts) is not drawn; it takes much longer.
+[Unbalanced and mixed L1/Wasserstein misfits of a dilated wavelet](../examples/unbalanced_ot_li2022.ipynb) reproduces Figure 5 of Li et al. (2022): the misfit between a wavelet and the same wavelet with another width, for the linear and exponential normalisations and three values of $k$. As in the paper, the minimum of the UOT distance moves to smaller widths as $k$ grows with the linear normalisation and towards the true width with the exponential one; with $k = 0.1$ it lies slightly further right than in the paper. The minima of the mixed distance are at the true width for every $k$, as in the paper. With the regularised dual value in place of $\langle P_\varepsilon, C\rangle$ they would move to narrower wavelets, like those of the UOT distance; the UOT curves of the paper, on the other hand, match the dual value and not the value of its algorithm 2, whose minima are all near the true width. The page uses 501 samples instead of 1001 to keep the run time short. Figure 3 (time shifts) is not drawn; it takes much longer.
 
 ![UOT and mixed misfits against the width of the wavelet](../examples/figures/unbalanced_ot_li2022_dilation.png)
 
@@ -130,7 +137,7 @@ al. (2023), and the mixed misfit and its gradient with eqs. 22 and 24.  It
 also checks the scaling with the trace duration, that WFR does not move
 mass further than $\pi\gamma$, and parameter validation.
 `tests/loss/test_gradient_fd.py` checks the gradients against finite
-differences, and `tests/loss/test_mask_and_dead_traces.py` checks masks
+differences (not that of the mixed misfit, see above), and `tests/loss/test_mask_and_dead_traces.py` checks masks
 and dead traces.
 
 ## References
