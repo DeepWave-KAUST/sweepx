@@ -72,6 +72,20 @@ Options
   times the peak of the power spectrum.
   ``AWILoss(direction="syn", solver="spectral")`` is forward AWI with that
   filter.
+* ``normalize=False`` drops the denominator and returns
+  :math:`\tfrac12 \sum_l T_l^2 v_l^2`, the matched source waveform
+  inversion (MSWI) objective
+
+  .. math::
+
+      J_{\mathrm{MSWI},\sigma}[\kappa; d] = \sum_{(x_s, x_r)}
+          \|T u_\sigma[\kappa; d](x_r, \cdot; x_s)\|^2
+      \quad\text{(Symes 2024, eq. 7)},
+
+  whose filter :math:`u_\sigma = \arg\min_u \|F[\kappa] * u - d\|^2
+  + \sigma\|u\|^2` (eq. 6) turns the predicted into the observed trace:
+  that is ``direction="syn"``, with :math:`\sigma = \mu\, r_{pp}(0)`.
+  Eq. 5 of Symes (2024) is the normalised AWI objective of the default.
 
 Differences from the paper
 --------------------------
@@ -110,6 +124,10 @@ Differences from the paper
   of zeros gives a zero filter, the value 0 and a zero gradient.
 * ``mask`` is applied as a mute to both traces before the filter is
   computed; traces that are masked everywhere are left out.
+* ``normalize=False`` (MSWI): the factor :math:`\tfrac12` is added, and the
+  stabiliser is relative to the energy of the trace that is divided by,
+  where Symes (2024, eq. 6) uses an absolute :math:`\sigma`.  The value
+  scales with the squared amplitude ratio of the two traces.
 * Identical traces.  For :math:`p = d` the filter is
   :math:`(R_{dd} + \mu r_{dd}(0) I)^{-1} r_{dd}`, a band-limited spike of
   finite width, not a single coefficient, so :math:`J > 0`.  The paper
@@ -123,6 +141,8 @@ References
   **Geophysics** 81 (6), R429-R445. doi:10.1190/geo2015-0387.1
 * Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform inversion:
   Practice.* **Geophysics** 84 (3), R447-R461. doi:10.1190/geo2018-0377.1
+* Symes, W. W. (2024). *Adaptive waveform inversion for transmitted wave
+  data.*  arXiv:2402.17696
 """
 
 from __future__ import annotations
@@ -280,6 +300,10 @@ class AWILoss(BaseFWILoss):
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute to both
         data sets; traces that are masked everywhere are left out.
+    normalize
+        ``True`` (default): divide by :math:`\|v\|^2` (AWI).  ``False``:
+        return :math:`\tfrac12\|Tv\|^2`, the MSWI objective of Symes (2024,
+        eq. 7), whose filter is that of ``direction="syn"``.
     """
 
     def __init__(
@@ -296,10 +320,12 @@ class AWILoss(BaseFWILoss):
         cg_max_iter: "int | None" = None,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
+        normalize: bool = True,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
         if dt <= 0:
             raise ValueError(f"dt must be > 0, got {dt}")
+        self.normalize = bool(normalize)
         if direction not in ("obs", "syn"):
             raise ValueError(f"direction must be 'obs' or 'syn', got {direction!r}")
         if weight not in ("linear", "gaussian"):
@@ -408,8 +434,11 @@ class AWILoss(BaseFWILoss):
             T2 = -torch.expm1(-(tau / sigma) ** 2)
 
         num = (T2 * x * x).sum(dim=-1)
-        den = (x * x).sum(dim=-1).clamp_min(1e-30)
-        per_trace = 0.5 * num / den                       # eq. 6 / eq. 4
+        if self.normalize:
+            den = (x * x).sum(dim=-1).clamp_min(1e-30)
+            per_trace = 0.5 * num / den                   # eq. 6 / eq. 4
+        else:
+            per_trace = 0.5 * num                         # Symes 2024, eq. 7 (MSWI)
 
         return self._reduce_traces(per_trace, _index, _ntr)
 
@@ -432,10 +461,12 @@ def awi_loss(
     solver: str = "lsq",
     epsilon: "float | None" = None,
     reduction: str = "mean",
+    normalize: bool = True,
 ) -> torch.Tensor:
     return AWILoss(
         dt=dt, mu=mu, direction=direction, weight=weight, sigma=sigma,
         max_lag=max_lag, solver=solver, epsilon=epsilon, reduction=reduction,
+        normalize=normalize,
     )(syn, obs)
 
 

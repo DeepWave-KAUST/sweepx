@@ -17,6 +17,20 @@ optional inclusive band of frequency *indices* ``freq_band=(k0, k1)``.
 
    and the class returns
    :math:`\\tfrac12\\sum_{\\omega\\in\\Omega}|D_{\\mathrm s}-D_{\\mathrm o}|^2`.
+   With ``alpha`` the spectral residual is weighted by
+   :math:`|\\omega|^\\alpha`,
+
+   .. math::
+
+       L_{2,\\alpha}(d_m, d_o) = (\\hat d_m - \\hat d_o)^T W_\\alpha
+           (\\hat d_m - \\hat d_o), \\qquad
+       W_\\alpha = \\operatorname{diag}(|\\omega|^\\alpha)
+       \\qquad\\text{(Izzatullah \\& Alkhalifah 2022, eq. 2)},
+
+   the case :math:`p = 2` of their eq. 1; the misfit of their eq. 5 is
+   :math:`\\tfrac12 L_{2,\\alpha}`.  :math:`\\alpha = 0` is the plain
+   misfit, and :math:`\\alpha < 0` boosts the low frequencies (the paper
+   uses :math:`\\alpha = -2`).
 
 2. :class:`FrequencyPhaseLoss`.  The logarithmic phase-only objective is
 
@@ -105,6 +119,12 @@ Per class:
   the recorded samples; the sign and tolerance rules are in the class
   docstring.  It does not use the FFT or ``freq_band``.
 * ``DampedL2Loss``: not a paper formula; see the class docstring.
+* ``FrequencyDomainL2Loss(alpha=...)``: :math:`\\omega = 2\\pi k/(n_t\\,\\Delta t)`
+  of the one-sided FFT, so the sum covers non-negative frequencies only,
+  whereas eq. 2 of Izzatullah & Alkhalifah (2022) uses the full DFT.  The
+  paper does not say how the zero frequency is weighted when
+  :math:`\\alpha < 0`; here its weight is zero (it is :math:`|0|^\\alpha = 0`
+  for :math:`\\alpha > 0` and 1 for :math:`\\alpha = 0`).
 
 References
 ----------
@@ -112,6 +132,8 @@ References
   Newton methods in frequency-space seismic waveform inversion.*
   **Geophys. J. Int.** 133 (2), 341-362.
   doi:10.1046/j.1365-246X.1998.00498.x
+* Izzatullah, M. & Alkhalifah, T. (2022). *ω-FWI: Robust full-waveform
+  inversion with Fourier-based metric.*  arXiv:2205.09234
 * Shin, C. & Min, D.-J. (2006). *Waveform inversion using a logarithmic
   wavefield.* **Geophysics** 71 (3), R31-R42.  doi:10.1190/1.2194523
 * Bednar, J. B., Shin, C. & Pyun, S. (2007). *Comparison of waveform
@@ -188,6 +210,10 @@ class FrequencyDomainL2Loss(BaseFWILoss):
     divides by the number of elements including frequencies outside
     ``freq_band``; the identity data covariance of the paper is kept.
 
+    With ``alpha`` the squared residual at angular frequency :math:`\\omega`
+    is multiplied by :math:`|\\omega|^\\alpha` (the ω-FWI misfit of
+    Izzatullah & Alkhalifah 2022, eqs. 2 and 5; see the module docstring).
+
     Parameters
     ----------
     freq_band : (int, int), optional
@@ -195,6 +221,13 @@ class FrequencyDomainL2Loss(BaseFWILoss):
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute before the
         FFT; traces that are masked everywhere are left out of the mean.
+    alpha : float
+        Exponent of the frequency weight :math:`|\\omega|^\\alpha`.  Default 0
+        (no weight).  For ``alpha < 0`` the zero frequency gets weight 0.
+    dt : float, optional
+        Sampling interval, which sets the units of
+        :math:`\\omega = 2\\pi k/(n_t\\,\\Delta t)`.  Default 1.  Only with
+        ``alpha != 0``.
     """
 
     def __init__(
@@ -202,9 +235,17 @@ class FrequencyDomainL2Loss(BaseFWILoss):
         freq_band: Optional[Sequence[int]] = None,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
+        alpha: float = 0.0,
+        dt: "float | None" = None,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
         self.freq_band = tuple(freq_band) if freq_band is not None else None
+        if dt is not None and alpha == 0:
+            raise ValueError("dt is only used with alpha != 0")
+        if dt is not None and dt <= 0:
+            raise ValueError(f"dt must be > 0, got {dt}")
+        self.alpha = float(alpha)
+        self.dt = float(dt) if dt is not None else None
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         syn_c, obs_c, keep = self._mute(syn, obs)
@@ -220,6 +261,14 @@ class FrequencyDomainL2Loss(BaseFWILoss):
 
         r = (Ds - Do) * m  # Pratt 1998, eq. 7
         pw = 0.5 * (r.real * r.real + r.imag * r.imag)  # Pratt 1998, eq. 8
+        if self.alpha != 0:
+            # Izzatullah & Alkhalifah 2022, eq. 2: W = diag(|omega|^alpha).
+            nt = syn_c.shape[-3]
+            dt = 1.0 if self.dt is None else self.dt
+            omega = 2 * math.pi * torch.arange(nf, device=pw.device, dtype=pw.dtype) / (nt * dt)
+            w = torch.zeros_like(omega)
+            w[1:] = omega[1:] ** self.alpha
+            pw = pw * w.view(shape)
         return _reduce_spectral(pw, keep, self.reduction)
 
 

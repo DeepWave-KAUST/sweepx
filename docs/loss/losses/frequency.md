@@ -17,6 +17,7 @@ and $\delta\theta = \arg D_\mathrm{s} - \arg D_\mathrm{o}$.
 |---|---|---|---|
 | `FrequencyDomainL2Loss` | Residual at receiver $i$ | $\delta d_i = u_i - d_i$ | Pratt et al. 1998, eq. 7 |
 | | Misfit, one frequency | $E = \tfrac12\,\delta\mathbf d^{t}\,\delta\mathbf d^{*}$ | Pratt et al. 1998, eq. 8 |
+| `FrequencyDomainL2Loss(alpha=...)` | Weighted spectral misfit (ω-FWI) | $E = \tfrac12(\hat d_\mathrm s - \hat d_\mathrm o)^{H} W_\alpha(\hat d_\mathrm s - \hat d_\mathrm o)$, $W_\alpha = \operatorname{diag}(\lvert\omega\rvert^\alpha)$ | Izzatullah & Alkhalifah 2022, eqs. 2 and 5 |
 | `FrequencyPhaseLoss` | Logarithmic phase-only objective | $E = \tfrac12\sum_j(\delta\theta_j)^2$ | Bednar et al. 2007, eq. 17 |
 | | Same, summed over frequency | $E = \tfrac12\sum_\omega\sum_j(\theta_{\mathrm{cal},j}+\theta_\mathrm{src}-\theta_{\mathrm{obs},j})^2$ | Bednar et al. 2007, Table 1 |
 | `FrequencyAmplitudeLoss` | Amplitude difference | $\tfrac12\sum_{\omega\in\Omega}(\lvert D_\mathrm{s}\rvert-\lvert D_\mathrm{o}\rvert)^2$ | Not checked against the original paper |
@@ -58,6 +59,13 @@ Common to the four spectral classes:
 
 * Eq. 8 of Pratt et al. (1998) summed over the selected frequencies, shots
   and components.  No other change.
+* With `alpha` (default 0, no weight) each frequency is weighted by
+  $\lvert\omega\rvert^\alpha$, $\omega = 2\pi k/(n_t\,\Delta t)$ with
+  `dt` (default 1; only with `alpha != 0`).  Izzatullah & Alkhalifah (2022)
+  sum over the full DFT, here over the non-negative frequencies.  They do
+  not say how the zero frequency is weighted for $\alpha < 0$; here its
+  weight is zero.  $\alpha < 0$ boosts the low frequencies; the paper uses
+  $\alpha = -2$.
 
 `FrequencyPhaseLoss`
 
@@ -183,6 +191,10 @@ Common to the four spectral classes:
 
 ![Logarithmic frequency-domain and Laplace-domain objectives against salt velocity](../examples/figures/laplace_shin2008_2009_objective.png)
 
+[Frequency-weighted L2 misfit of a shifted wavelet](../examples/frequency_weight_izzatullah2022.ipynb) computes Figure 1 of Izzatullah & Alkhalifah (2022), the misfit of a shifted Ricker wavelet for five values of $\alpha$, with `FrequencyDomainL2Loss(alpha=...)`. It does not match the paper. The curve for $\alpha = 0$, the plain L2 misfit, rises above its value at large shifts before it levels off, as the L2 misfit of a wavelet must, while the paper's curve rises monotonically. A negative $\alpha$ widens the basin only a little here, much less than in the paper. The cause is not known.
+
+![Frequency-weighted L2 misfit against time shift for five exponents](../examples/figures/frequency_weight_izzatullah2022_shift.png)
+
 No figure of Shin & Min (2006) or Bednar et al. (2007) is reproduced: their figures show inversions of the Marmousi model and of field data. Bunks et al. (1995) is not in the reference library.
 
 ## API
@@ -194,6 +206,7 @@ from sweepx.loss import (
 )
 
 FrequencyDomainL2Loss(freq_band=(5, 30))(syn, obs)
+FrequencyDomainL2Loss(alpha=-2.0, dt=1e-3)(syn, obs)  # Izzatullah & Alkhalifah 2022
 FrequencyPhaseLoss()(syn, obs)                        # Bednar et al. 2007, eq. 17
 FrequencyPhaseLoss(amplitude_weight=True)(syn, obs)   # weighted by |D_o| / max|D_o|
 FrequencyAmplitudeLoss()(syn, obs)
@@ -233,6 +246,10 @@ Cha (2009), eqs. 1, 9, 10 by hand in numpy and compares with
 `tests/loss/test_match_papers.py` checks that the default
 `FrequencyPhaseLoss` equals eq. 17 of Bednar et al. (2007) evaluated by hand.
 
+`tests/loss/test_paper_eqs_options.py` checks `FrequencyDomainL2Loss(alpha=...)`
+against eqs. 2 and 5 of Izzatullah & Alkhalifah (2022) in numpy, and that
+`alpha=0` gives the default bit for bit.
+
 ## References
 
 * Pratt, R. G., Shin, C. & Hicks, G. J. (1998). *Gauss-Newton and full
@@ -260,3 +277,5 @@ Cha (2009), eqs. 1, 9, 10 by hand in numpy and compares with
   *Multiscale seismic waveform inversion.* **Geophysics** 60 (5),
   1457-1473.
   doi:[10.1190/1.1443880](https://doi.org/10.1190/1.1443880)
+* Izzatullah, M. & Alkhalifah, T. (2022). *ω-FWI: Robust full-waveform
+  inversion with Fourier-based metric.* arXiv:[2205.09234](https://arxiv.org/abs/2205.09234)

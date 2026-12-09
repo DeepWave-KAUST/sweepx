@@ -125,9 +125,10 @@ Differences from the paper
   :math:`\\tfrac12` of :class:`sweepx.loss.Wasserstein2Loss`.
 * The papers compare probability measures.  Traces are made positive and
   scaled to unit mass as in Yang et al. (2018), eq. 27 (``"linear"``), or by
-  ``"square"``, ``"abs"``, ``"exp"``.  With ``c=None`` the constant of the
-  linear transform is taken from the data of the call and stays in the
-  autograd graph.
+  ``"square"``, ``"abs"``, ``"exp"``, or the softplus encoding of Qiu
+  (2021), eq. 43 (``"softplus"``, divided by its sum instead of its mean).
+  With ``c=None`` the constant of the linear transform is taken from the
+  data of the call and stays in the autograd graph.
 * The mask is applied as a mute and fully masked traces are skipped.
   ``reduction="mean"`` averages over the live traces.
 
@@ -144,6 +145,9 @@ References
   Peyré, G. (2019). *Interpolating between optimal transport and MMD
   using Sinkhorn divergences.*  **AISTATS**, PMLR 89, 2681-2690.
   arXiv:1810.08278
+* Qiu, L. (2021). *Analysis of seismic inversion with optimal
+  transportation and softplus encoding.*  **Inverse Problems** 37 (9),
+  095004.  doi:10.1088/1361-6420/ac1511
 * Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for entropy
   regularized transport problems.*  **SIAM J. Sci. Comput.** 41 (3),
   A1443-A1481.  doi:10.1137/16M1106018
@@ -271,7 +275,8 @@ class SinkhornLoss(BaseFWILoss):
         when ``max_iter`` is reached first.
     positive
         Positive transform applied to each signed trace before it is scaled
-        to unit mass (``"linear"``: Yang et al. 2018, eq. 27).
+        to unit mass (``"linear"``: Yang et al. 2018, eq. 27; ``"softplus"``:
+        Qiu 2021, eq. 43).
     c
         Constant of the ``"linear"`` transform.  ``None`` takes the largest
         absolute amplitude of the synthetic and observed live traces of the
@@ -287,6 +292,9 @@ class SinkhornLoss(BaseFWILoss):
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
         are masked everywhere are skipped.
+    beta
+        Parameter of the ``"softplus"`` encoding, in inverse data units;
+        non-zero, default 1.  Only for ``positive="softplus"``.
     """
 
     def __init__(
@@ -300,6 +308,7 @@ class SinkhornLoss(BaseFWILoss):
         debiased: bool = True,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
+        beta: "float | None" = None,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
         if epsilon <= 0:
@@ -308,10 +317,15 @@ class SinkhornLoss(BaseFWILoss):
             raise ValueError(f"max_iter must be > 0, got {max_iter}")
         if tol <= 0:
             raise ValueError(f"tol must be > 0, got {tol}")
-        if positive not in ("square", "abs", "linear", "exp"):
+        if positive not in ("square", "abs", "linear", "exp", "softplus"):
             raise ValueError(f"unknown positive='{positive}'")
         if dt <= 0:
             raise ValueError(f"dt must be > 0, got {dt}")
+        if beta is not None and positive != "softplus":
+            raise ValueError("beta is only used with positive='softplus'")
+        if beta is not None and beta == 0:
+            raise ValueError("beta must be non-zero")
+        self.beta = float(beta) if beta is not None else None
         self.epsilon = float(epsilon)
         self.max_iter = int(max_iter)
         self.tol = float(tol)
@@ -330,8 +344,9 @@ class SinkhornLoss(BaseFWILoss):
         if self.positive == "linear" and c_param is None:
             # Kept in the graph: the constant depends on the synthetic.
             c_param = torch.max(s.abs().max(), o.abs().max()) + 1e-6
-        fs = positive_transform(s, method=self.positive, c=c_param)
-        fo = positive_transform(o, method=self.positive, c=c_param)
+        beta = 1.0 if self.beta is None else self.beta
+        fs = positive_transform(s, method=self.positive, c=c_param, beta=beta)
+        fo = positive_transform(o, method=self.positive, c=c_param, beta=beta)
         p = normalize_density(fs, dim=-1)
         q = normalize_density(fo, dim=-1)
 
@@ -372,6 +387,7 @@ def sinkhorn_loss(
     dt: float = 1.0,
     debiased: bool = True,
     reduction: str = "mean",
+    beta: "float | None" = None,
 ) -> torch.Tensor:
     """Functional form of :class:`SinkhornLoss`."""
     return SinkhornLoss(
@@ -383,6 +399,7 @@ def sinkhorn_loss(
         dt=dt,
         debiased=debiased,
         reduction=reduction,
+        beta=beta,
     )(syn, obs)
 
 

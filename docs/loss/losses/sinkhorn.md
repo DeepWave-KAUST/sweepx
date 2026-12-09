@@ -77,7 +77,8 @@ et al.: arXiv:1810.08278; Schmitzer: arXiv:1610.06519).
 | `epsilon` | `1e-2` | Entropic regularisation relative to the squared trace duration (dimensionless).  `sqrt(epsilon)` is the blur, as a fraction of the trace length: differences in the shape of the distributions below it are smoothed out.  With `positive="square"` or `"abs"`, the divergence of a shifted isolated event is the squared shift for any `epsilon`.  With `"linear"` or `"exp"`, whose transformed traces keep a constant background, shifts smaller than the blur give values well below $W_2^2$. |
 | `max_iter` | `2000` | Maximum number of Sinkhorn sweeps. |
 | `tol` | `1e-9` | Threshold on the change of the potentials per sweep, in units of the normalised cost. |
-| `positive` | `"linear"` | Positive transform (`"linear"`, `"square"`, `"abs"`, `"exp"`). |
+| `positive` | `"linear"` | Positive transform (`"linear"`, `"square"`, `"abs"`, `"exp"`, `"softplus"`).  `"softplus"` is $\log(1 + e^{\beta d})/\lvert\beta\rvert$ (Qiu 2021, eq. 43), divided by its sum instead of its mean. |
+| `beta` | `None` | Parameter $\beta$ of `"softplus"`, in inverse data units; non-zero, `None` means 1.  Only with `positive="softplus"`. |
 | `c` | `None` | Constant of the linear transform; `None` takes it from the data. |
 | `dt` | `1.0` | Sampling interval, used for the units of the result. |
 | `debiased` | `True` | Return $S_\varepsilon$; `False` returns $\mathrm{OT}^{\#}_\varepsilon$. |
@@ -129,6 +130,9 @@ is issued when `max_iter` is reached.
   Peyré, G. (2019). *Interpolating between optimal transport and MMD
   using Sinkhorn divergences.* **AISTATS**, PMLR 89, 2681-2690.
   arXiv:[1810.08278](https://arxiv.org/abs/1810.08278)
+* Qiu, L. (2021). *Analysis of seismic inversion with optimal
+  transportation and softplus encoding.* **Inverse Problems** 37 (9),
+  095004. doi:[10.1088/1361-6420/ac1511](https://doi.org/10.1088/1361-6420/ac1511)
 * Schmitzer, B. (2019). *Stabilized sparse scaling algorithms for entropy
   regularized transport problems.* **SIAM J. Sci. Comput.** 41 (3),
   A1443-A1481.

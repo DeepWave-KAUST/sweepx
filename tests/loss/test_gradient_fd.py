@@ -46,7 +46,8 @@ def _gather(shift: float, amp: float) -> torch.Tensor:
 def _make(name: str):
     sig = inspect.signature(getattr(L, name).__init__).parameters
     kw = {}
-    if "dt" in sig:
+    # FrequencyDomainL2Loss takes dt only for its frequency weight (alpha).
+    if "dt" in sig and name != "FrequencyDomainL2Loss":
         kw["dt"] = DT
     if "n_fft" in sig:
         kw["n_fft"] = 32
@@ -70,6 +71,10 @@ def _make(name: str):
         # by rounding and so are central differences.  Five iterations here;
         # the default is checked on longer traces in test_paper_eqs_mf.py.
         kw.update(n_iter=5, tol=0.0)
+    if name == "SourceIndependentCorrelationLoss":
+        kw["ref_trace"] = 0          # no default reference trace
+    if name == "MaxPoolEnvelopeLoss":
+        kw["q"] = 2                  # the default q = 10 needs more than 10 receivers
     if "max_iter" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000
@@ -94,6 +99,23 @@ OPTIONS = [
     ("SoftDTWLoss", {"gamma": 0.1, "divergence": False, "penalty": 9.0, "band": 6}),
     ("DTWLoss", {"slope": 0}),
     ("DTWLoss", {"slope": 2, "band": 6, "cost": "squared"}),
+    ("Wasserstein1Loss", {"positive": "mainini"}),
+    ("Wasserstein1Loss", {"positive": "softplus", "beta": 3.0}),
+    ("Wasserstein2Loss", {"positive": "split"}),
+    ("Wasserstein2Loss", {"positive": "softplus", "beta": -2.0}),
+    ("SinkhornLoss", {"positive": "softplus", "beta": 2.0, "tol": 1e-12, "max_iter": 50000}),
+    ("FrequencyDomainL2Loss", {"alpha": -2.0}),
+    ("FrequencyDomainL2Loss", {"alpha": 1.0, "freq_band": (2, 12)}),
+    ("AWILoss", {"normalize": False, "direction": "syn"}),
+    ("UnbalancedSinkhornLoss", {"cost": "wfr", "gamma": 0.03, "positive": "square",
+                                "epsilon": 0.05, "tol": 1e-12, "max_iter": 50000}),
+    ("UnbalancedSinkhornLoss", {"positive": "exp", "c": 1.5, "rho": 0.1,
+                                "tol": 1e-12, "max_iter": 50000}),
+    ("MixedL1WassersteinLoss", {"positive": "exp", "c": 1.0, "lam": 1e-3,
+                                "tol": 1e-12, "max_iter": 50000}),
+    ("SourceIndependentCorrelationLoss", {"ref_trace": [2], "offset_one": True}),
+    ("MaxPoolEnvelopeLoss", {"q": 2, "patch": (8, 1), "reduction": "sum"}),
+    ("MaxPoolEnvelopeLoss", {"q": 4, "kernel": (2, 1), "normalize": False}),
 ]
 
 

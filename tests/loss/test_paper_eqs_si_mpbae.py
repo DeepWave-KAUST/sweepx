@@ -1,0 +1,139 @@
+"""Source-independent correlation and max-pooling envelope misfits against the
+equations of their papers.
+
+* :class:`SourceIndependentCorrelationLoss`: Song et al. (2025), eq. 4, with
+  ``np.convolve`` and the source independence that motivates it.
+* :class:`MaxPoolEnvelopeLoss`: Mu et al. (2026), eqs. 2, 5, 6, 7 and 9, and
+  shot patching (section 2.3), with the pooling written out in numpy.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from sweepx.loss import L2Loss, MaxPoolEnvelopeLoss, SourceIndependentCorrelationLoss
+from sweepx.loss.max_pool_envelope import max_pool_envelope
+
+
+def _gathers(ns=2, nt=50, nr=5, seed=0):
+    rng = np.random.default_rng(seed)
+    return rng.standard_normal((ns, nt, nr, 1)), rng.standard_normal((ns, nt, nr, 1))
+
+
+# ---------------------------------------------------------- Song et al. 2025
+@pytest.mark.parametrize("ref", [0, [3, 1]])
+def test_si_correlation_is_eq4(ref):
+    u, d = _gathers()
+    ns, nt, nr, _ = u.shape
+    ks = [ref] * ns if isinstance(ref, int) else ref
+    vals = []
+    for s in range(ns):
+        k = ks[s]
+        for r in range(nr):
+            a = np.convolve(u[s, :, r, 0], d[s, :, k, 0])          # u(x_r) * d(x_k)
+            b = np.convolve(d[s, :, r, 0], u[s, :, k, 0])          # d(x_r) * u(x_k)
+            vals.append(-np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    val = SourceIndependentCorrelationLoss(ref_trace=ref, reduction="sum")(torch.tensor(u), torch.tensor(d))
+    assert float(val) == pytest.approx(sum(vals), rel=1e-12)
+    mean = SourceIndependentCorrelationLoss(ref_trace=ref, offset_one=True)(torch.tensor(u), torch.tensor(d))
+    assert float(mean) == pytest.approx(1 + np.mean(vals), rel=1e-12)
+
+
+def test_si_correlation_does_not_depend_on_the_wavelet():
+    """At the true model every trace correlates perfectly whatever the wavelet."""
+    rng = np.random.default_rng(3)
+    nt, nr = 120, 6
+    green = np.zeros((nt, nr))
+    for r in range(nr):                     # spikes early enough that nothing is cut
+        for i in rng.choice(40, size=3, replace=False):
+            green[10 + i, r] += rng.standard_normal()
+    t = np.arange(25) * 4e-3
+    w_true = (1 - 2 * (math.pi * 15 * (t - 0.05)) ** 2) * np.exp(-(math.pi * 15 * (t - 0.05)) ** 2)
+    w_wrong = np.gradient(np.exp(-0.5 * ((t - 0.04) / 0.01) ** 2))      # another shape and delay
+    conv = lambda w: np.stack([np.convolve(green[:, r], w)[:nt] for r in range(nr)], -1)
+    obs, syn = conv(w_true), conv(w_wrong)
+    loss = SourceIndependentCorrelationLoss(ref_trace=0, reduction="none")
+    vals = loss(torch.tensor(syn), torch.tensor(obs))
+    np.testing.assert_allclose(vals.numpy(), -1.0, atol=1e-12)
+
+
+def test_si_reference_trace_checks():
+    u, d = _gathers()
+    with pytest.raises(ValueError):
+        SourceIndependentCorrelationLoss(ref_trace=9)(torch.tensor(u), torch.tensor(d))
+    with pytest.raises(ValueError):
+        SourceIndependentCorrelationLoss(ref_trace=[0])(torch.tensor(u), torch.tensor(d))
+    with pytest.raises(ValueError):
+        SourceIndependentCorrelationLoss(ref_trace=-1)
+
+
+def test_si_masked_reference_trace_drops_the_shot():
+    u, d = _gathers()
+    m = torch.ones(u.shape, dtype=torch.float64)
+    m[0, :, 2] = 0                                   # reference trace of shot 0
+    val = SourceIndependentCorrelationLoss(ref_trace=2, mask=m, reduction="sum")(torch.tensor(u), torch.tensor(d))
+    only = SourceIndependentCorrelationLoss(ref_trace=2, reduction="sum")(torch.tensor(u[1:]), torch.tensor(d[1:]))
+    assert float(val) == pytest.approx(float(only), rel=1e-12)
+
+
+# ------------------------------------------------------------- Mu et al. 2026
+def _pool(x, q, kh, kw):
+    """q max-pooling operations with stride 1 (eq. 6) on a (nt, nr) array."""
+    for _ in range(q):
+        nt, nr = x.shape
+        y = np.full((nt - kh + 1, nr - kw + 1), -np.inf)
+        for a in range(kh):
+            for b in range(kw):
+                y = np.maximum(y, x[a: a + nt - kh + 1, b: b + nr - kw + 1])
+        x = y
+    return x
+
+
+@pytest.mark.parametrize("normalize", [False, True])
+def test_mpbae_is_eq5_and_eq9(normalize):
+    u, d = _gathers(ns=2, nt=40, nr=7)
+    q = 4
+    res = []
+    for s in range(2):
+        us, ds = u[s, :, :, 0], d[s, :, :, 0]
+        if normalize:                                # eq. 7, per shot gather
+            us, ds = us / np.linalg.norm(us), ds / np.linalg.norm(ds)
+        res.append(_pool(us, q, 2, 2) - _pool(ds, q, 2, 2))
+    ref = np.sqrt(sum((r ** 2).sum() for r in res))  # eqs. 5 and 9: one Euclidean distance
+    val = MaxPoolEnvelopeLoss(q=q, normalize=normalize)(torch.tensor(u), torch.tensor(d))
+    assert float(val) == pytest.approx(ref, rel=1e-12)
+
+
+def test_mpbaep_patches():
+    u, d = _gathers(ns=1, nt=45, nr=9)
+    q, pt, pr = 3, 10, 4
+    zu = _pool(u[0, :, :, 0] / np.linalg.norm(u[0]), q, 2, 2)
+    zd = _pool(d[0, :, :, 0] / np.linalg.norm(d[0]), q, 2, 2)
+    r = zu - zd                                       # (42, 6)
+    ref = [np.linalg.norm(r[i: i + pt, j: j + pr]) for i in range(0, r.shape[0], pt)
+           for j in range(0, r.shape[1], pr)]
+    loss = MaxPoolEnvelopeLoss(q=q, patch=(pt, pr), reduction="sum")
+    assert float(loss(torch.tensor(u), torch.tensor(d))) == pytest.approx(sum(ref), rel=1e-12)
+    per = MaxPoolEnvelopeLoss(q=q, patch=(pt, pr), reduction="none")(torch.tensor(u), torch.tensor(d))
+    assert per.shape == (1, 1, 5, 2)
+
+
+def test_q0_is_the_euclidean_loss_eq2():
+    u, d = _gathers()
+    l2 = L2Loss(reduction="sum")(torch.tensor(u), torch.tensor(d))     # 1/2 sum r^2
+    val = MaxPoolEnvelopeLoss(q=0, normalize=False)(torch.tensor(u), torch.tensor(d))
+    assert float(val) == pytest.approx(math.sqrt(2 * float(l2)), rel=1e-12)
+
+
+def test_pooling_shape_and_time_only_kernel():
+    x = torch.randn(2, 30, 6, 3, dtype=torch.float64)
+    assert max_pool_envelope(x, 5, (2, 2)).shape == (2, 25, 1, 3)
+    y = max_pool_envelope(x, 5, (2, 1))
+    assert y.shape == (2, 25, 6, 3)
+    ref = _pool(x[1, :, 4, 2].numpy()[:, None], 5, 2, 1)[:, 0]          # running max of 6 samples
+    np.testing.assert_array_equal(y[1, :, 4, 2].numpy(), ref)
+    with pytest.raises(ValueError):
+        MaxPoolEnvelopeLoss(q=6)(x, x)                # needs more than 6 receivers

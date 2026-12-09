@@ -347,12 +347,14 @@ nav:
         - Cauchy / Tukey / Geman–McClure: loss/losses/robust.md
         - Student-t NLL: loss/losses/student_t.md
         - Trace-normalised L2 / NCC: loss/losses/correlation.md
+        - Source-independent correlation (Song 2025): loss/losses/source_independent.md
         - Cross-correlation travel-time: loss/losses/traveltime.md
         - Local traveltime: loss/losses/local_traveltime.md
         - Envelope (Bozdağ / Wu / Chi): loss/losses/envelope.md
         - Instantaneous phase + Envelope+Phase: loss/losses/inst_phase.md
         - Exponentiated phase (Yuan 2020): loss/losses/exponentiated_phase.md
         - Time-Frequency phase (Fichtner-Kristeková): loss/losses/tf_phase.md
+        - Max-pooling envelope (Mu 2026): loss/losses/max_pool_envelope.md
         - Frequency / Laplace domain: loss/losses/frequency.md
         - Normalised Integration Method (NIM): loss/losses/nim.md
         - Jensen-Shannon divergence (Yan 2024): loss/losses/jsd.md
@@ -364,6 +366,7 @@ nav:
         - 1-Wasserstein, trace by trace: loss/losses/w1.md
         - 2-Wasserstein (Engquist–Froese / Yang): loss/losses/w2.md
         - Sinkhorn / entropic OT: loss/losses/sinkhorn.md
+        - Unbalanced OT, WFR, mixed L1/W2 (Li 2022, Zhou 2023): loss/losses/unbalanced_ot.md
         - Graph-space OT (Métivier 2019): loss/losses/gsot.md
         - Bounded KR norm (Métivier 2016): loss/losses/kr.md
         - Soft-DTW (Cuturi-Blondel 2017): loss/losses/soft_dtw.md
@@ -379,22 +382,27 @@ nav:
         - Cross-correlation pick, van Leeuwen & Mulder 2010: loss/examples/traveltime_vanleeuwen2010.ipynb
         - Local traveltime, Hu et al. 2020: loss/examples/local_traveltime_hu2020.ipynb
         - Local similarity, Fomel 2007: loss/examples/local_similarity_fomel2007.ipynb
+        - Source-independent correlation, Song et al. 2025: loss/examples/source_independent_song2025.ipynb
         - Envelope, Wu et al. 2014: loss/examples/envelope_wu2014.ipynb
         - Instantaneous phase, Bozdağ et al. 2011: loss/examples/inst_phase_bozdag2011.ipynb
         - Exponentiated phase, Yuan et al. 2020: loss/examples/exponentiated_phase_yuan2020.ipynb
         - Time-frequency phase, Fichtner et al. 2008: loss/examples/tf_phase_fichtner2008.ipynb
+        - Max-pooling envelope, Mu et al. 2026: loss/examples/max_pool_envelope_mu2026.ipynb
         - Frequency-domain L2, Pratt et al. 1998: loss/examples/frequency_l2_pratt1998.ipynb
         - Laplace domain, Shin & Cha 2008, 2009: loss/examples/laplace_shin2008_2009.ipynb
+        - Frequency-weighted L2, Izzatullah & Alkhalifah 2022: loss/examples/frequency_weight_izzatullah2022.ipynb
         - NIM, Donno et al. 2013: loss/examples/nim_donno2013.ipynb
         - AWI gradients, Guasch et al. 2019: loss/examples/awi_guasch2019.ipynb
+        - AWI and MSWI, Symes 2024: loss/examples/mswi_symes2024.ipynb
         - OTMF and AWI, Sun & Alkhalifah 2019b: loss/examples/otmf_sun2019.ipynb
         - Stereo OTMF, Sun & Alkhalifah 2019c: loss/examples/otmf_stereo_sun2019.ipynb
         - Deconvolution-based misfit, Luo & Sava 2011: loss/examples/deconvolution_luo2011.ipynb
         - Damped deconvolution, Choi & Alkhalifah 2018: loss/examples/damped_deconvolution_choi2018.ipynb
         - Adaptive matching filter, Zhu & Fomel 2016: loss/examples/amf_zhu2016.ipynb
-        - 2-Wasserstein, Engquist & Froese 2014, Yang et al. 2018: loss/examples/w2_engquist2014_yang2018.ipynb
+        - 2-Wasserstein, Engquist & Froese 2014, Yang et al. 2018, Qiu 2021: loss/examples/w2_engquist2014_yang2018.ipynb
         - W2 with piecewise-constant noise, Engquist et al. 2016: loss/examples/w2_engquist2016.ipynb
         - Sinkhorn divergence, Cuturi 2013, Feydy et al. 2019: loss/examples/sinkhorn_cuturi2013_feydy2019.ipynb
+        - Unbalanced OT and mixed L1/W2, Li et al. 2022: loss/examples/unbalanced_ot_li2022.ipynb
         - Graph-space OT, Métivier et al. 2018, 2019: loss/examples/gsot_metivier2018_2019.ipynb
         - Bounded KR norm, Métivier et al. 2016: loss/examples/kr_metivier2016.ipynb
         - Soft-DTW, Chen et al. 2022: loss/examples/soft_dtw_chen2022.ipynb

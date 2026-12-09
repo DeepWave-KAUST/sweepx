@@ -92,21 +92,33 @@ def trace_energy(x: torch.Tensor, dim: int = -1, eps: float = 1e-12) -> torch.Te
 # ----------------------------------------------------------------------------
 def positive_transform(
     x: torch.Tensor, method: str = "square",
-    c: "Optional[float | torch.Tensor]" = None
+    c: "Optional[float | torch.Tensor]" = None,
+    beta: float = 1.0,
 ) -> torch.Tensor:
     """Map a signed signal into a non-negative one.
 
-    Common choices (Engquist & Froese 2014; Yang & Engquist 2018):
+    Common choices (Engquist & Froese 2014; Yang & Engquist 2018; Qiu 2021):
         * ``"square"``:    x ↦ x^2
         * ``"abs"``:       x ↦ |x|
         * ``"linear"``:    x ↦ x + c   (c >= max(|x|))
         * ``"exp"``:       x ↦ exp(x)
+        * ``"softplus"``:  x ↦ log(1 + exp(beta x)) / |beta|
+          (Qiu 2021, eq. 43; beta != 0)
 
     For ``"linear"``, Yang et al. (2018) use a constant ``c`` fixed for the
     whole inversion; pass it explicitly to get that.  When ``c`` is left to
     be derived from the data it is a function of the signal and stays in
     the autograd graph, so the gradient is that of the value returned.
+    The softplus encoding tends to ``max(x, 0)`` as ``beta`` goes to
+    ``+inf`` and to ``max(-x, 0)`` as ``beta`` goes to ``-inf``
+    (Qiu 2021, eq. 44); ``beta`` is in inverse units of ``x``.
     """
+    if method == "softplus":
+        if beta == 0:
+            raise ValueError("beta of the softplus encoding must be non-zero")
+        z = beta * x
+        # log(1 + e^z) = max(z, 0) + log(1 + e^{-|z|}), without overflow.
+        return (z.clamp_min(0.0) + torch.log1p(torch.exp(-z.abs()))) / abs(beta)
     if method == "square":
         return x * x
     if method == "abs":

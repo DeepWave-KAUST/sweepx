@@ -42,6 +42,7 @@ $c_{dp}(l)=\sum_t d_t p_{t+l}$, $L = nt-1$ and $\mu = 0.01$.
 | `max_lag` | filter restricted to $\lvert\tau\rvert \le$ `max_lag` seconds |
 | `solver="spectral"`, `epsilon` | circular spectral division on traces padded to `2 * nt` samples, $\overline{A}B/(\lvert A\rvert^2+\epsilon\max\lvert A\rvert^2)$, default `epsilon=1e-4`; `AWILoss(direction="syn", solver="spectral")` is forward AWI with that filter |
 | `cg_tol`, `cg_max_iter` | tolerance and iteration limit of the solve |
+| `normalize=False` | drop the denominator: $J = \tfrac12\sum_l T_l^2 v_l^2$; with `direction="syn"` this is the matched source waveform inversion (MSWI) objective of Symes (2024, eqs. 6-7), with $\sigma = \mu\,r_{pp}(0)$ |
 
 Arguments that have no effect in the chosen mode raise `ValueError`
 (`epsilon` with `solver="lsq"`; `mu`, `max_lag`, `cg_tol`, `cg_max_iter` with
@@ -77,6 +78,11 @@ Arguments that have no effect in the chosen mode raise `ValueError`
   value 0 and a zero gradient.
 * `mask` is applied as a mute to both traces before the filter is computed;
   traces that are masked everywhere are left out.
+* `normalize=False` (MSWI): the factor $\tfrac12$ is added, and the
+  stabiliser is relative to the energy of the trace that is divided by,
+  where Symes (2024, eq. 6) uses an absolute $\sigma$.  The value scales
+  with the squared amplitude ratio of the two traces.  Eq. 5 of Symes
+  (2024) is the normalised objective of the default.
 
 ## Identical traces
 
@@ -108,6 +114,10 @@ $J$ does not change when either trace is multiplied by a positive constant.
 
 [OTMF and AWI for shifted, scaled and polarity-reversed wavelets](../examples/otmf_sun2019.ipynb) compares AWI in the form of eq. 19 of Sun & Alkhalifah (2019b) (`AWILoss(solver="spectral", epsilon=0.1)`) with the other misfits against a time shift (their Figures 3 and 4). As in the paper, AWI increases monotonically with the shift and is not changed by an amplitude factor.
 
+[AWI and MSWI for a shifted wavelet](../examples/mswi_symes2024.ipynb) checks Proposition 4 of Symes (2024) with `AWILoss(direction="syn")` and `normalize=False`, in place of his figures, which show 2-D inversions. As stated there, for a trace shifted by $\Delta\tau$ and a wavelet of width $\lambda$, the AWI value differs from $\tfrac12\Delta\tau^2$ by a term of order $\lambda^2$, and $\lambda$ times the MSWI value approaches a multiple of $\Delta\tau^2$ with an error of order $\lambda$.
+
+![AWI and MSWI against squared time shift for four wavelet widths](../examples/figures/mswi_symes2024_prop4.png)
+
 No figure of Warner & Guasch (2016) is reproduced: its figures show velocity models, shot records and inversion results, none the misfit of single traces.
 
 ## API
@@ -118,6 +128,7 @@ AWILoss(dt=1e-3)(syn, obs)                                  # reverse AWI, eqs. 
 AWILoss(dt=1e-3, direction="syn")(syn, obs)                 # forward AWI, eqs. 3-4
 AWILoss(dt=1e-3, weight="gaussian", mu=0.1)(syn, obs)       # Appendix C settings
 AWILoss(dt=1e-3, direction="syn", solver="spectral")(syn, obs)  # spectral division
+AWILoss(dt=1e-3, direction="syn", normalize=False)(syn, obs)   # MSWI, Symes 2024
 ```
 
 The time-domain solve costs about 10–20 times the spectral division
@@ -131,7 +142,9 @@ traces, both spectral forms). `tests/loss/test_awi.py` checks amplitude
 invariance, monotone growth with shift, the quadratic growth of the default,
 the saturation of the Gaussian weight, finite-difference gradients of every
 option, masks and dead traces, single precision, the convergence warning and
-parameter validation.
+parameter validation. `tests/loss/test_paper_eqs_options.py` compares
+`normalize=False` with dense solutions of eqs. 6-7 of Symes (2024) and checks
+that it scales with the squared amplitude of the observed trace.
 
 ## References
 
@@ -145,3 +158,5 @@ parameter validation.
   transport to a preconditioned data matching function for robust
   waveform inversion.* **Geophysics** 84 (6), R923-R945.
   doi:[10.1190/geo2018-0413.1](https://doi.org/10.1190/geo2018-0413.1)
+* Symes, W. W. (2024). *Adaptive waveform inversion for transmitted wave
+  data.* arXiv:[2402.17696](https://arxiv.org/abs/2402.17696)

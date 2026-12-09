@@ -17,17 +17,17 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 | Family | Misfits implemented |
 |--------|--------------------|
 | **A.** Data-domain Lp / robust M-estimators | L2, L1, Huber, pseudo-Huber, hybrid L1/L2, Cauchy, Tukey, Geman-McClure, Student-t |
-| **B.** Correlation / amplitude-normalised   | trace-normalised L2, global correlation (NCC) |
+| **B.** Correlation / amplitude-normalised   | trace-normalised L2, global correlation (NCC), source-independent correlation of convolved wavefields (Song) |
 | **C.** Travel-time / picking                | cross-correlation travel-time |
-| **D.** Envelope & phase                     | envelope (p=1,2 / log / squared), instantaneous-phase, **exponentiated phase**, envelope+phase combined, **time-frequency phase/envelope** |
-| **E.** Frequency / Laplace domain           | freq-L2 (Pratt), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
-| **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
+| **D.** Envelope & phase                     | envelope (p=1,2 / log / squared), instantaneous-phase, **exponentiated phase**, envelope+phase combined, **time-frequency phase/envelope**, max-pooling envelope with shot patching (Mu) |
+| **E.** Frequency / Laplace domain           | freq-L2 (Pratt; frequency-weighted ω-FWI), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
+| **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch; MSWI of Symes), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
-| **H.** Optimal transport                    | W1 (Métivier), W2 via CDF (Engquist-Froese / Yang), Sinkhorn divergence, GSOT (graph-space), bounded KR norm on gathers (Métivier) |
+| **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier) |
 | **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
 | **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **43 PyTorch loss classes** implementing **≈ 47 named misfits**
+A total of **47 PyTorch loss classes** implementing **≈ 55 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -190,6 +190,23 @@ $$
 
 *Same DOIs as B.1.*
 
+### B.3 Source-independent correlation — `SourceIndependentCorrelationLoss`
+
+Each predicted trace is convolved with a reference trace $d(x_k)$ of the
+observed gather and each observed trace with $u(x_k)$, so that both
+contain the two wavelets once:
+
+$$
+\mathcal J = -\sum_{s,r}\Bigl\langle
+\frac{u(x_r) * d(x_k)}{\|u(x_r) * d(x_k)\|},\
+\frac{d(x_r) * u(x_k)}{\|d(x_r) * u(x_k)\|}\Bigr\rangle .
+$$
+
+* Song, C., Alkhalifah, T., Waheed, U. B., Wang, S. & Liu, C. (2025). *A
+  new practical and effective source-independent full-waveform inversion
+  with a velocity-distribution supported deep image prior: Applications
+  to two real datasets.* arXiv:[2503.00658](https://arxiv.org/abs/2503.00658)
+
 ---
 
 ## C. Travel-time / picking
@@ -316,6 +333,24 @@ Mixed by $\alpha$.
   Soc. Am.** 96 (5), 1836-1850.
   doi:[10.1785/0120060012](https://doi.org/10.1785/0120060012)
 
+### D.6 Max-pooling envelope (MPBAE, MPBAEP) — `MaxPoolEnvelopeLoss`
+
+$q$ stride-1 max-pooling operations with a $2\times2$ kernel (time by
+receiver) on each energy-normalised shot gather, compared with the
+Euclidean distance; with shot patching, the distances of non-overlapping
+patches are added:
+
+$$
+\mathcal J = \Bigl\|\mathrm{MaxPool}^q\bigl(d_{\mathrm s}/\|d_{\mathrm s}\|\bigr)
+- \mathrm{MaxPool}^q\bigl(d_{\mathrm o}/\|d_{\mathrm o}\|\bigr)\Bigr\|_2 .
+$$
+
+* Mu, X., Saad, O. M., Wang, S. & Alkhalifah, T. (2026). *Mitigating
+  cycle skipping in full waveform inversion using max-pooling-based
+  approximate envelope and shot patching.* **Artificial Intelligence in
+  Geosciences**, 100293.
+  doi:[10.1016/j.aiig.2026.100293](https://doi.org/10.1016/j.aiig.2026.100293)
+
 ---
 
 ## E. Frequency / Laplace domain
@@ -326,6 +361,9 @@ $$
 \mathcal J_\Omega = \tfrac12 \sum_{\omega\in\Omega} |D_{\mathrm s}-D_{\mathrm o}|^2.
 $$
 
+`alpha` weights each frequency by $|\omega|^\alpha$ (ω-FWI; Izzatullah &
+Alkhalifah 2022 use $\alpha = -2$).
+
 * Pratt, R. G., Shin, C. & Hicks, G. J. (1998). *Gauss-Newton and full
   Newton methods in frequency-space seismic waveform inversion.*
   **Geophys. J. Int.** 133 (2), 341-362.
@@ -334,6 +372,8 @@ $$
   *Multiscale seismic waveform inversion.* **Geophysics** 60 (5),
   1457-1473.
   doi:[10.1190/1.1443880](https://doi.org/10.1190/1.1443880)
+* Izzatullah, M. & Alkhalifah, T. (2022). *ω-FWI: Robust full-waveform
+  inversion with Fourier-based metric.* arXiv:[2205.09234](https://arxiv.org/abs/2205.09234)
 
 ### E.2 Phase-only — `FrequencyPhaseLoss`
 
@@ -404,6 +444,10 @@ $$
 * Guasch, L., Warner, M. & Ravaut, C. (2019). *Adaptive waveform
   inversion: practice.* **Geophysics** 84 (3), R447-R461.
   doi:[10.1190/geo2018-0377.1](https://doi.org/10.1190/geo2018-0377.1)
+* Symes, W. W. (2024). *Adaptive waveform inversion for transmitted wave
+  data.* arXiv:[2402.17696](https://arxiv.org/abs/2402.17696) —
+  `normalize=False` drops the denominator (matched source waveform
+  inversion, MSWI).
 
 ### F.2 Optimal Transport of Matching Filter — `OTMFLoss`
 
@@ -520,6 +564,10 @@ $$
 W_1(f, g) = \int_0^T |F(t)-G(t)|\, dt.
 $$
 
+`positive="mainini"` evaluates $W_1(f^+ + g^-, f^- + g^+)$ on the signed
+traces without normalisation (Engquist & Yang 2019); `positive="softplus"`
+uses the encoding of Qiu (2021).
+
 * Métivier, L., Brossier, R., Mérigot, Q., Oudet, E. & Virieux, J.
   (2016). *Measuring the misfit between seismograms using an optimal
   transport distance: application to full waveform inversion.*
@@ -528,12 +576,20 @@ $$
 * Engquist, B. & Froese, B. D. (2014). *Application of the Wasserstein
   metric to seismic signals.* **Commun. Math. Sci.** 12 (5), 979-988.
   doi:[10.4310/CMS.2014.v12.n5.a7](https://doi.org/10.4310/CMS.2014.v12.n5.a7)
+* Engquist, B. & Yang, Y. (2019). *Seismic inversion and the data
+  normalization for optimal transport.* **Methods Appl. Anal.** 26 (2),
+  133-148.
+  doi:[10.4310/MAA.2019.v26.n2.a3](https://doi.org/10.4310/MAA.2019.v26.n2.a3)
 
 ### H.2 2-Wasserstein via CDF transport — `Wasserstein2Loss`
 
 $$
 W_2^2(f, g) = \int_0^1 (F^{-1}(z)-G^{-1}(z))^2\, dz.
 $$
+
+`positive="split"` compares the positive and negative parts separately
+(Engquist & Froese 2014, section 2.1); `positive="softplus"` encodes the
+trace as $\log(1 + e^{\beta f})/|\beta|$ (Qiu 2021, eq. 43).
 
 * Engquist, Froese & Yang (2016).  *Optimal transport for seismic full
   waveform inversion.*  **Commun. Math. Sci.** 14 (8), 2309-2330.
@@ -542,6 +598,10 @@ $$
   *Application of optimal transport and the quadratic Wasserstein
   metric to full-waveform inversion.* **Geophysics** 83 (1), R43-R62.
   doi:[10.1190/geo2016-0663.1](https://doi.org/10.1190/geo2016-0663.1)
+* Qiu, L. (2021). *Analysis of seismic inversion with optimal
+  transportation and softplus encoding.* **Inverse Problems** 37 (9),
+  095004.
+  doi:[10.1088/1361-6420/ac1511](https://doi.org/10.1088/1361-6420/ac1511)
 
 ### H.3 Sinkhorn / entropic OT — `SinkhornLoss`
 
@@ -610,6 +670,35 @@ maximiser times $\Delta t\,\Delta x_r$.
   signal processing.* In *Fixed-Point Algorithms for Inverse Problems in
   Science and Engineering*, Springer, 185-212.
   doi:[10.1007/978-1-4419-9569-8_10](https://doi.org/10.1007/978-1-4419-9569-8_10)
+
+### H.6 Unbalanced OT, Wasserstein-Fisher-Rao, mixed L1/W2 — `UnbalancedSinkhornLoss`, `MixedL1WassersteinLoss`
+
+The marginal constraints are relaxed by Kullback-Leibler penalties, so the
+traces are made positive but not scaled to unit mass:
+
+$$
+W_{2,\varepsilon_u}^2(a, b) = \min_{P\ge0}\langle P, C\rangle
++ \varepsilon_u\mathrm{KL}(P\mathbf 1\,|\,a) + \varepsilon_u\mathrm{KL}(P^T\mathbf 1\,|\,b),
+$$
+
+solved with entropic regularisation by the scaling algorithm (Li et al.
+2022, algorithm 2).  `cost="wfr"` uses
+$c = -\log\cos_+^2(|x-y|/2\gamma)$ with KL weight 1 (Zhou et al. 2023).
+The mixed misfit compares shape and mass separately:
+$E_m = W_2^2(a/\|a\|_1, b/\|b\|_1) + \lambda_m(\|a\|_1 - \|b\|_1)^2$.
+
+* Li, D., Lamoureux, M. P. & Liao, W. (2022). *Application of an
+  unbalanced optimal transport distance and a mixed L1/Wasserstein
+  distance to full waveform inversion.* **Geophys. J. Int.** 230 (2),
+  1338-1357. doi:[10.1093/gji/ggac119](https://doi.org/10.1093/gji/ggac119)
+* Zhou, D., Chen, J., Wu, H., Yang, D. & Qiu, L. (2023). *The
+  Wasserstein-Fisher-Rao metric for waveform based earthquake location.*
+  **J. Comput. Math.** 41 (3), 437-457.
+  doi:[10.4208/jcm.2109-m2021-0045](https://doi.org/10.4208/jcm.2109-m2021-0045)
+* Séjourné, T., Vialard, F.-X. & Peyré, G. (2022). *Faster unbalanced
+  optimal transport: translation invariant Sinkhorn and 1-D Frank-Wolfe.*
+  **AISTATS 2022**, PMLR 151, 4995-5021.
+  arXiv:[2201.00730](https://arxiv.org/abs/2201.00730)
 
 ---
 

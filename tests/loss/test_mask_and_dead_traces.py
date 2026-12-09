@@ -40,6 +40,10 @@ POINTWISE = {
 # equals the value on the remaining traces only at convergence (checked
 # against the exact optimum in test_paper_eqs_ot.py).
 WHOLE_GATHER_ITERATIVE = {"KantorovichRubinsteinLoss"}
+# Losses that pool over neighbouring receivers (Mu et al. 2026, eq. 6): a muted
+# trace still takes part in the maximum of its neighbour, so the masked value
+# is not the value on the remaining traces.
+RECEIVER_POOLING = {"MaxPoolEnvelopeLoss"}
 
 
 def _ricker(t0: float, f: float = 12.0) -> torch.Tensor:
@@ -57,7 +61,8 @@ def _gather(shift: float) -> torch.Tensor:
 def _make(name: str, **kw):
     cls = getattr(L, name)
     sig = inspect.signature(cls.__init__)
-    if "dt" in sig.parameters:
+    # FrequencyDomainL2Loss takes dt only for its frequency weight (alpha).
+    if "dt" in sig.parameters and name != "FrequencyDomainL2Loss":
         kw.setdefault("dt", DT)
     if "n_fft" in sig.parameters:
         kw.setdefault("n_fft", 32)   # default window is longer than NT
@@ -75,6 +80,10 @@ def _make(name: str, **kw):
         kw.setdefault("max_lag", 10)
     if name == "DynamicWarpingTraveltimeLoss":
         kw.setdefault("max_lag", 10)  # no default lag range
+    if name == "SourceIndependentCorrelationLoss":
+        kw.setdefault("ref_trace", 0)  # no default reference trace
+    if name == "MaxPoolEnvelopeLoss":
+        kw.setdefault("q", 2)         # the default q = 10 needs more than 10 receivers
     return cls(**kw)
 
 
@@ -98,7 +107,7 @@ def test_masked_traces_do_not_contribute(name, data):
     syn, obs = data
     m = torch.ones_like(obs)
     m[:, :, 2:] = 0
-    if name not in WHOLE_GATHER_ITERATIVE:
+    if name not in WHOLE_GATHER_ITERATIVE | RECEIVER_POOLING:
         masked = _make(name, mask=m, reduction="sum")(syn, obs)
         subset = _make(name, reduction="sum")(syn[:, :, :2], obs[:, :, :2])
         assert float(masked) == pytest.approx(float(subset), rel=1e-9, abs=1e-12)

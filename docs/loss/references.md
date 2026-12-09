@@ -77,6 +77,11 @@ author.
   source full-wavefield inversion for spectrally shaped marine streamer
   data.*  SEG Technical Program Expanded Abstracts, pp. 2433-2438.
   doi:[10.1190/1.3627697](https://doi.org/10.1190/1.3627697)
+* Song, C., Alkhalifah, T., Waheed, U. B., Wang, S. & Liu, C. (2025). *A
+  new practical and effective source-independent full-waveform inversion
+  with a velocity-distribution supported deep image prior: Applications
+  to two real datasets.* arXiv:[2503.00658](https://arxiv.org/abs/2503.00658)
+  (`SourceIndependentCorrelationLoss`, eq. 4)
 * van Leeuwen, T. & Mulder, W. A. (2010). *A correlation-based misfit
   criterion for wave-equation traveltime tomography.*  Geophys. J. Int.
   182 (3), 1383-1394.
@@ -93,6 +98,12 @@ author.
   inversion in the time-frequency domain.*  Geophys. J. Int. 175 (2),
   665-685.
   doi:[10.1111/j.1365-246X.2008.03923.x](https://doi.org/10.1111/j.1365-246X.2008.03923.x)
+* Mu, X., Saad, O. M., Wang, S. & Alkhalifah, T. (2026). *Mitigating
+  cycle skipping in full waveform inversion using max-pooling-based
+  approximate envelope and shot patching.* **Artificial Intelligence in
+  Geosciences**, 100293.
+  doi:[10.1016/j.aiig.2026.100293](https://doi.org/10.1016/j.aiig.2026.100293)
+  (`MaxPoolEnvelopeLoss`, eqs. 5-9)
 * Wu, R.-S., Luo, J. & Wu, B. (2014). *Seismic envelope inversion and
   modulation signal model.* **Geophysics** 79 (3), WA13-WA24.
   doi:[10.1190/geo2013-0294.1](https://doi.org/10.1190/geo2013-0294.1)
@@ -195,6 +206,16 @@ author.
 * Engquist, B., Froese, B. D. & Yang, Y. (2016). *Optimal transport for
   seismic full waveform inversion.*  Comm. Math. Sci. 14 (8), 2309-2330.
   doi:[10.4310/CMS.2016.v14.n8.a9](https://doi.org/10.4310/CMS.2016.v14.n8.a9)
+* Engquist, B. & Yang, Y. (2019). *Seismic inversion and the data
+  normalization for optimal transport.* **Methods Appl. Anal.** 26 (2),
+  133-148.
+  doi:[10.4310/MAA.2019.v26.n2.a3](https://doi.org/10.4310/MAA.2019.v26.n2.a3)
+  (`Wasserstein1Loss(positive="mainini")`, eqs. 16-20)
+* Li, D., Lamoureux, M. P. & Liao, W. (2022). *Application of an
+  unbalanced optimal transport distance and a mixed L1/Wasserstein
+  distance to full waveform inversion.* **Geophys. J. Int.** 230 (2),
+  1338-1357. doi:[10.1093/gji/ggac119](https://doi.org/10.1093/gji/ggac119)
+  (`UnbalancedSinkhornLoss`, `MixedL1WassersteinLoss`)
 * Métivier, L., Brossier, R., Mérigot, Q., Oudet, E. & Virieux, J. (2016).
   *Measuring the misfit between seismograms using an optimal transport
   distance: application to full waveform inversion.*  Geophys. J. Int.
@@ -206,10 +227,19 @@ author.
   full-waveform inversion: A graph-space transform approach.*  **Geophysics**
   83 (5), R515-R540.
   doi:[10.1190/geo2017-0807.1](https://doi.org/10.1190/geo2017-0807.1)
+* Qiu, L. (2021). *Analysis of seismic inversion with optimal
+  transportation and softplus encoding.* **Inverse Problems** 37 (9),
+  095004. doi:[10.1088/1361-6420/ac1511](https://doi.org/10.1088/1361-6420/ac1511)
+  (`positive="softplus"`, eqs. 43-44)
 * Yang, Y., Engquist, B., Sun, J. & Hamfeldt, B. F. (2018). *Application of
   optimal transport and the quadratic Wasserstein metric to full-waveform
   inversion.*  **Geophysics** 83 (1), R43-R62.
   doi:[10.1190/geo2016-0663.1](https://doi.org/10.1190/geo2016-0663.1)
+* Zhou, D., Chen, J., Wu, H., Yang, D. & Qiu, L. (2023). *The
+  Wasserstein-Fisher-Rao metric for waveform based earthquake location.*
+  **J. Comput. Math.** 41 (3), 437-457.
+  doi:[10.4208/jcm.2109-m2021-0045](https://doi.org/10.4208/jcm.2109-m2021-0045)
+  (`UnbalancedSinkhornLoss(cost="wfr")`)
 
 ## I. Extended / wavefield-coupled (listed, NOT implemented)
 
@@ -288,6 +318,9 @@ completeness:
   on multiscale structural similarity index measure.*  Geophysics 91 (5),
   R225-R243.
   doi:[10.1190/GEO-2025-0477](https://doi.org/10.1190/GEO-2025-0477)
+* Izzatullah, M. & Alkhalifah, T. (2022). *ω-FWI: Robust full-waveform
+  inversion with Fourier-based metric.* arXiv:[2205.09234](https://arxiv.org/abs/2205.09234)
+  (`FrequencyDomainL2Loss(alpha=...)`)
 * Jonker, R. & Volgenant, A. (1987). *A shortest augmenting path
   algorithm for dense and sparse linear assignment problems.*
   **Computing** 38 (4), 325-340.
@@ -322,9 +355,16 @@ completeness:
   regularized transport problems.* **SIAM J. Sci. Comput.** 41 (3),
   A1443-A1481.
   doi:[10.1137/16M1106018](https://doi.org/10.1137/16M1106018)
+* Séjourné, T., Vialard, F.-X. & Peyré, G. (2022). *Faster unbalanced
+  optimal transport: translation invariant Sinkhorn and 1-D Frank-Wolfe.*
+  **AISTATS 2022**, PMLR 151, 4995-5021.
+  arXiv:[2201.00730](https://arxiv.org/abs/2201.00730)
 * Sun, B. & Alkhalifah, T. (2019a). *Adaptive traveltime inversion.*
   **Geophysics** 84 (4), U13-U29.
   doi:[10.1190/geo2018-0595.1](https://doi.org/10.1190/geo2018-0595.1)
+* Symes, W. W. (2024). *Adaptive waveform inversion for transmitted wave
+  data.* arXiv:[2402.17696](https://arxiv.org/abs/2402.17696)
+  (`AWILoss(normalize=False)`, MSWI)
 * Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024).
   *Differentiable Traveltime Misfit for Wave-Equation Tomography.*
   85th EAGE Annual Conference & Exhibition, Oslo, Norway, Expanded

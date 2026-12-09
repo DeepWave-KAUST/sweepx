@@ -69,9 +69,40 @@ Differences from the paper
   ``reduction="mean"`` averages over the live traces; the papers sum over
   traces and shots (Métivier et al. 2016, eq. 12).
 
+Signed traces without normalisation (``positive="mainini"``).  Engquist &
+Yang (2019, section 4.1) extend the dual form to signed :math:`f, g` by
+
+.. math::
+
+    W_1(f, g) = W_1(f^+ + g^-,\\ f^- + g^+)
+    \\quad\\text{(eqs. 16-20)},
+
+with :math:`f^\\pm = \\max(\\pm f, 0)`.  The two arguments have equal mass
+when :math:`\\int f = \\int g`, and since their difference is
+:math:`f - g`, the 1-D closed form gives
+
+.. math::
+
+    W_1(f^+ + g^-,\\ f^- + g^+) = \\int_0^T \\Bigl|\\int_0^t
+        \\bigl(f(s) - g(s)\\bigr)\\,\\mathrm ds\\Bigr|\\,\\mathrm dt ,
+
+evaluated with :math:`\\Delta t` times the cumulative sum for the inner
+integral and the trapezoidal sum for the outer one.  The value is in
+amplitude times squared time units; nothing is normalised.  When
+:math:`\\int f \\ne \\int g` the distance of eq. 20 is not defined; the
+formula is still evaluated and then charges the excess mass as if it were
+moved to the end of the trace.  Engquist & Yang (2019) note that the
+transport of eq. 20 may map :math:`f^+` to :math:`f^-` within one trace
+(their Figure 2).
+
+``positive="softplus"`` encodes each trace as
+:math:`\\log(1 + e^{\\beta d})/|\\beta|` (Qiu 2021, eq. 43) before the
+division by its sum.
+
 Equation numbers of Métivier et al. (2016) follow the submitted preprint
-(``submitted to Geophys. J. Int.``); those of Yang et al. (2018) follow the
-arXiv version (arXiv:1612.05075).
+(``submitted to Geophys. J. Int.``); those of Yang et al. (2018), Engquist &
+Yang (2019) and Qiu (2021) follow the arXiv versions (arXiv:1612.05075,
+arXiv:1810.08686, arXiv:2009.04138).
 
 References
 ----------
@@ -85,6 +116,12 @@ References
 * Engquist, B. & Froese, B. D. (2014). *Application of the Wasserstein
   metric to seismic signals.*  **Commun. Math. Sci.** 12 (5), 979-988.
   doi:10.4310/CMS.2014.v12.n5.a7
+* Engquist, B. & Yang, Y. (2019). *Seismic inversion and the data
+  normalization for optimal transport.*  **Methods Appl. Anal.** 26 (2),
+  133-148.  doi:10.4310/MAA.2019.v26.n2.a3
+* Qiu, L. (2021). *Analysis of seismic inversion with optimal
+  transportation and softplus encoding.*  **Inverse Problems** 37 (9),
+  095004.  doi:10.1088/1361-6420/ac1511
 """
 
 from __future__ import annotations
@@ -104,9 +141,11 @@ class Wasserstein1Loss(BaseFWILoss):
 
     Parameters
     ----------
-    positive : {"linear", "square", "abs", "exp"}
+    positive : {"linear", "square", "abs", "exp", "softplus", "mainini"}
         Positive transform applied to each trace before normalisation.
         ``"linear"`` with the normalisation is Yang et al. (2018), eq. 27.
+        ``"mainini"`` is the unnormalised signed form of Engquist & Yang
+        (2019), eqs. 16-20 (see the module docstring).
     c : float, optional
         Constant of the ``"linear"`` transform.  ``None`` takes the largest
         absolute amplitude of the synthetic and observed live traces of the
@@ -116,6 +155,10 @@ class Wasserstein1Loss(BaseFWILoss):
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
         are masked everywhere are skipped.
+    beta : float, optional
+        Parameter of the ``"softplus"`` encoding (Qiu 2021, eq. 43), in
+        inverse data units; non-zero, default 1.  Only for
+        ``positive="softplus"``.
     """
 
     def __init__(
@@ -125,36 +168,49 @@ class Wasserstein1Loss(BaseFWILoss):
         dt: float = 1.0,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
+        beta: "float | None" = None,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
-        if positive not in ("square", "abs", "linear", "exp"):
+        if positive not in ("square", "abs", "linear", "exp", "softplus", "mainini"):
             raise ValueError(f"unknown positive='{positive}'")
         if dt <= 0:
             raise ValueError(f"dt must be > 0, got {dt}")
+        if beta is not None and positive != "softplus":
+            raise ValueError("beta is only used with positive='softplus'")
+        if beta is not None and beta == 0:
+            raise ValueError("beta must be non-zero")
         self.positive = positive
         self.c = float(c) if c is not None else None
         self.dt = float(dt)
+        self.beta = float(beta) if beta is not None else None
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         s, o, _index, _ntr = self._live_traces(syn, obs)
         if s.shape[0] == 0:
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
 
-        c_param = self.c
-        if self.positive == "linear" and c_param is None:
-            # Kept in the graph: the constant depends on the synthetic.
-            c_param = torch.max(s.abs().max(), o.abs().max()) + 1e-6
-        # Yang et al. 2018, eq. 27 when positive="linear": (d + c) / <d + c>.
-        fs = positive_transform(s, method=self.positive, c=c_param)
-        fo = positive_transform(o, method=self.positive, c=c_param)
-        ps = normalize_density(fs, dim=-1)
-        po = normalize_density(fo, dim=-1)
+        if self.positive == "mainini":
+            # Engquist & Yang 2019, eqs. 16-20: W1(f+ + g-, f- + g+), whose
+            # arguments differ by f - g; inner integral dt * cumsum.
+            R = self.dt * torch.cumsum(s - o, dim=-1)
+            diff = R.abs()
+        else:
+            c_param = self.c
+            if self.positive == "linear" and c_param is None:
+                # Kept in the graph: the constant depends on the synthetic.
+                c_param = torch.max(s.abs().max(), o.abs().max()) + 1e-6
+            beta = 1.0 if self.beta is None else self.beta
+            # Yang et al. 2018, eq. 27 when positive="linear": (d + c) / <d + c>.
+            fs = positive_transform(s, method=self.positive, c=c_param, beta=beta)
+            fo = positive_transform(o, method=self.positive, c=c_param, beta=beta)
+            ps = normalize_density(fs, dim=-1)
+            po = normalize_density(fo, dim=-1)
 
-        Fs = torch.cumsum(ps, dim=-1)
-        Fo = torch.cumsum(po, dim=-1)
+            Fs = torch.cumsum(ps, dim=-1)
+            Fo = torch.cumsum(po, dim=-1)
+            diff = (Fs - Fo).abs()
         # 1-D closed form W1 = int |F - G| dt (trapezoidal sum).  This is not
         # the bounded dual problem of Métivier et al. 2016, eq. 13.
-        diff = (Fs - Fo).abs()
         per_trace = self.dt * (diff.sum(dim=-1) - 0.5 * (diff[..., 0] + diff[..., -1]))
 
         return self._reduce_traces(per_trace, _index, _ntr)
@@ -167,10 +223,11 @@ def w1_loss(
     c: "float | None" = None,
     dt: float = 1.0,
     reduction: str = "mean",
+    beta: "float | None" = None,
 ) -> torch.Tensor:
     """Functional form of :class:`Wasserstein1Loss`."""
     return Wasserstein1Loss(
-        positive=positive, c=c, dt=dt, reduction=reduction
+        positive=positive, c=c, dt=dt, reduction=reduction, beta=beta
     )(syn, obs)
 
 

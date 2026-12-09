@@ -75,6 +75,7 @@ from .local_similarity import (
     shaping_local_similarity_loss,
 )
 from .local_traveltime import LocalTraveltimeLoss, local_traveltime_loss
+from .max_pool_envelope import MaxPoolEnvelopeLoss, max_pool_envelope_loss
 from .nim import NIMLoss, nim_loss
 from .otmf import OTMFLoss, otmf_loss
 from .robust import (
@@ -88,6 +89,10 @@ from .robust import (
 from .sinkhorn import SinkhornLoss, sinkhorn_loss
 from .ssim import MultiscaleSSIMLoss, multiscale_ssim_loss
 from .soft_dtw import SoftDTWLoss, soft_dtw_loss
+from .source_independent import (
+    SourceIndependentCorrelationLoss,
+    source_independent_correlation_loss,
+)
 from .student_t import StudentTLoss, student_t_loss
 from .tf_phase import (
     TimeFrequencyPhaseLoss,
@@ -96,6 +101,12 @@ from .tf_phase import (
 from .traveltime import (
     CrossCorrelationTraveltimeLoss,
     cross_correlation_traveltime_loss,
+)
+from .unbalanced_ot import (
+    MixedL1WassersteinLoss,
+    UnbalancedSinkhornLoss,
+    mixed_l1_wasserstein_loss,
+    unbalanced_sinkhorn_loss,
 )
 from .w1 import Wasserstein1Loss, w1_loss
 from .w2 import Wasserstein2Loss, w2_loss
@@ -132,6 +143,8 @@ __all__ = [
     "LocalSimilarityLoss",
     "LocalTraveltimeLoss",
     "LogarithmicShinMinLoss",
+    "MaxPoolEnvelopeLoss",
+    "MixedL1WassersteinLoss",
     "MultiscaleSSIMLoss",
     "NIMLoss",
     "OTMFLoss",
@@ -139,10 +152,12 @@ __all__ = [
     "ShapingLocalSimilarityLoss",
     "SinkhornLoss",
     "SoftDTWLoss",
+    "SourceIndependentCorrelationLoss",
     "StudentTLoss",
     "TimeFrequencyPhaseLoss",
     "TraceNormalizedL2Loss",
     "TukeyLoss",
+    "UnbalancedSinkhornLoss",
     "Wasserstein1Loss",
     "Wasserstein2Loss",
     "amf_loss",
@@ -174,6 +189,8 @@ __all__ = [
     "laplace_log_loss",
     "local_similarity_loss",
     "local_traveltime_loss",
+    "max_pool_envelope_loss",
+    "mixed_l1_wasserstein_loss",
     "multiscale_ssim_loss",
     "nim_loss",
     "otmf_loss",
@@ -182,10 +199,12 @@ __all__ = [
     "shin_min_log_loss",
     "sinkhorn_loss",
     "soft_dtw_loss",
+    "source_independent_correlation_loss",
     "student_t_loss",
     "time_frequency_phase_loss",
     "trace_normalized_l2_loss",
     "tukey_loss",
+    "unbalanced_sinkhorn_loss",
     "w1_loss",
     "w2_loss",
 ]
