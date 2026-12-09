@@ -12,7 +12,9 @@ convolution matrix of period ``2 * nt`` for the spectral division of
 """
 from __future__ import annotations
 
+import bisect
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -402,16 +404,30 @@ def _eq11(w_tilde, target, order=2):
     """Sun & Alkhalifah (2019b), eqs. 11-12 on the unit interval.
 
     Sum over the samples of |t - Delta^-1(W(t))|^order w_tilde(t); Delta^-1 by
-    linear interpolation between samples (text after eq. 3).
+    linear interpolation between samples (text after eq. 3).  The cumulative
+    sums of eq. 12 are formed in exact rational arithmetic on the normalised
+    densities, so that both end at exactly one: in floating point the running
+    sum of a narrow Gaussian reaches one up to round-off about 8 sigma from
+    its centre, and the lag that a level of one is sent to would depend on
+    the order of the additions.
     """
     t = np.arange(N) / N
-    Wc, Dc = np.cumsum(w_tilde), np.cumsum(target)                     # eq. 12
+
+    def cdf(p):
+        p = [Fraction(float(x)) for x in p]
+        total, acc, out = sum(p), Fraction(0), []
+        for x in p:
+            acc += x / total
+            out.append(acc)
+        return out
+
+    Wc, Dc = cdf(w_tilde), cdf(target)                                 # eq. 12
     total = 0.0
     for i in range(N):
-        y = min(Wc[i], Dc[-1])               # both end at one up to round-off
-        j = min(int(np.searchsorted(Dc, y, side="left")), N - 1)
-        lo = Dc[j - 1] if j > 0 else 0.0
-        frac = min(max((y - lo) / max(Dc[j] - lo, 1e-300), 0.0), 1.0)
+        y = Wc[i]
+        j = bisect.bisect_left(Dc, y)        # first j with Dc[j] >= y; j < N
+        lo = Dc[j - 1] if j > 0 else Fraction(0)
+        frac = float((y - lo) / (Dc[j] - lo)) if Dc[j] > lo else 0.0
         t_target = t[j] - (1.0 - frac) / N
         total += abs(t[i] - t_target) ** order * w_tilde[i]            # eq. 11
     return total
@@ -481,10 +497,7 @@ def test_otmf_gaussian_target_is_sun_alkhalifah_eq11_with_a_gaussian():
         total += _eq11(w ** 2 / np.sum(w ** 2), g)
     got = OTMFLoss(dt=DT, target="gaussian", sigma=sigma,
                    reduction="sum")(_t(syn), _t(obs))
-    # Looser: beyond about 8 sigma the Gaussian is below the round-off of its
-    # running sum, so the lag that the last filter samples (cumulative sum
-    # equal to one) are sent to depends on the order of the additions.
-    assert float(got) == pytest.approx(_SPAN ** 2 * total, rel=1e-5)
+    assert float(got) == pytest.approx(_SPAN ** 2 * total, rel=1e-10)
 
 
 def test_otmf_delta_target_is_sun_alkhalifah_eq8_eq10_eq20():
@@ -519,8 +532,7 @@ def test_stereo_otmf_is_sun_alkhalifah_2019c_eq7():
     sigma, l = 0.012, 0.7
     got = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, stereo=l,
                    reduction="sum")(_t(syn), _t(obs))
-    # rel=1e-5 for the same reason as the Gaussian test above.
-    assert float(got) == pytest.approx(_SPAN ** 2 * _sotmf_eq7(syn, obs, l, sigma), rel=1e-5)
+    assert float(got) == pytest.approx(_SPAN ** 2 * _sotmf_eq7(syn, obs, l, sigma), rel=1e-10)
     plain = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, reduction="sum")(_t(syn), _t(obs))
     assert float(got) > float(plain)
 
@@ -538,7 +550,7 @@ def test_stereo_otmf_pairs_receivers_of_one_shot_and_component_and_skips_masked_
             want += _sotmf_eq7(s4[shot, :, :, comp], o4[shot, :, :, comp], l, sigma)
     loss = OTMFLoss(dt=DT, target="gaussian", sigma=sigma, stereo=l, reduction="sum")
     got = loss(torch.tensor(s4), torch.tensor(o4))
-    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-5)
+    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-10)
     # Masking the middle receiver of every line removes it and both of its pairs.
     mask = torch.ones(1, 1, 3, 1, dtype=torch.float64)
     mask[0, 0, 1, 0] = 0.0
@@ -551,7 +563,7 @@ def test_stereo_otmf_pairs_receivers_of_one_shot_and_component_and_skips_masked_
             for k in (0, 2):
                 w, _ = _eq8(s4[shot, :, k, comp], o4[shot, :, k, comp])
                 want += _eq11(w ** 2 / np.sum(w ** 2), g)
-    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-5)
+    assert float(got) == pytest.approx(_SPAN ** 2 * want, rel=1e-10)
 
 
 def test_stereo_otmf_rejects_a_negative_weight():

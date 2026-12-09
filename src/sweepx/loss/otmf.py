@@ -184,20 +184,49 @@ def _quantile_map(
     ``wp`` and ``tp`` are densities of shape ``(N, n)`` with unit sum on the
     lag axis ``lag``.  The cumulative target is inverted by linear
     interpolation between samples.
+
+    Samples whose cumulative level is above one half are inverted with the
+    mass to the right of the sample, :math:`1 - \tilde W_i` and
+    :math:`1 - \Delta_j`, instead of the running sums from the left.  For a
+    target with thin tails (``target="gaussian"``) the running sum from the
+    left reaches one up to round-off well before the end of the lag axis,
+    and a sample whose level is one up to round-off would be sent to a lag
+    set by the round-off, so that the loss jumps under small perturbations.
+    Both forms are the same in exact arithmetic.
     """
     n = wp.shape[-1]
+    tiny = torch.finfo(wp.dtype).tiny
     Wc = torch.cumsum(wp, dim=-1)                         # eq. 12
     Dc = torch.cumsum(tp, dim=-1)                         # eq. 12
-    # Both running sums end at one up to round-off; keep Wc inside the range
-    # of Dc so that the last samples are not sent to the end of the lag axis.
-    Wc = torch.minimum(Wc, Dc[..., -1:].detach())
-    # First sample j with Dc[j] >= Wc[i]; flat parts of Dc are skipped.
-    j = torch.searchsorted(Dc.detach().contiguous(), Wc.detach().contiguous())
-    j = j.clamp_(max=n - 1)
-    d_hi = torch.gather(Dc, -1, j)
-    d_lo = torch.gather(Dc, -1, (j - 1).clamp_(min=0))
-    d_lo = torch.where(j > 0, d_lo, torch.zeros_like(d_lo))
-    frac = ((Wc - d_lo) / (d_hi - d_lo).clamp_min(torch.finfo(wp.dtype).tiny)).clamp(0.0, 1.0)
+
+    # Left form: first sample j with Dc[j] >= Wc[i]; flat parts of Dc are
+    # skipped.  Used where Wc[i] <= 1/2, so Wc stays inside the range of Dc.
+    j_l = torch.searchsorted(Dc.detach().contiguous(), Wc.detach().contiguous())
+    j_l = j_l.clamp_(max=n - 1)
+    hi = torch.gather(Dc, -1, j_l)
+    lo = torch.gather(Dc, -1, (j_l - 1).clamp(min=0))
+    lo = torch.where(j_l > 0, lo, torch.zeros_like(lo))
+    frac_l = ((Wc - lo) / (hi - lo).clamp_min(tiny)).clamp(0.0, 1.0)
+
+    # Right form: mass strictly to the right, Ws[i] = sum_{k>i} wp[k] and
+    # Ds[j] = sum_{k>j} tp[k], so that Dc[j] >= Wc[i] reads Ds[j] <= Ws[i].
+    def _right_mass(p):
+        r = torch.flip(torch.cumsum(torch.flip(p, [-1]), dim=-1), [-1])
+        return torch.cat([r[..., 1:], torch.zeros_like(r[..., :1])], dim=-1), r[..., :1]
+
+    Ws, _ = _right_mass(wp)
+    Ds, Dtot = _right_mass(tp)
+    # Ds is non-increasing and ends at zero, so j_r <= n - 1.
+    j_r = torch.searchsorted((-Ds).detach().contiguous(), (-Ws).detach().contiguous())
+    j_r = j_r.clamp_(max=n - 1)
+    hi = torch.gather(Ds, -1, j_r)
+    lo = torch.gather(Ds, -1, (j_r - 1).clamp(min=0))
+    lo = torch.where(j_r > 0, lo, Dtot.expand_as(lo))
+    frac_r = ((lo - Ws) / (lo - hi).clamp_min(tiny)).clamp(0.0, 1.0)
+
+    right = (Ws < Wc).detach()
+    j = torch.where(right, j_r, j_l)
+    frac = torch.where(right, frac_r, frac_l)
     return lag[j] - (1.0 - frac) * dt
 
 

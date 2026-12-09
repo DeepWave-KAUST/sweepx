@@ -138,6 +138,26 @@ def test_directional_derivative(cfg):
     assert min(errs) < 1e-6, (ad, errs)
 
 
+def test_quantile_map_thin_target_insensitive_to_round_off():
+    """The running sum of a narrow Gaussian target reaches one up to round-off
+    long before the end of the lag axis; a level within round-off of one must
+    not be sent to a lag picked by the round-off."""
+    from sweepx.loss.otmf import _quantile_map
+
+    n, dt = 192, 0.004
+    lag = (torch.arange(n, dtype=torch.float64) - n // 2) * dt
+    tp = torch.exp(-0.5 * (lag / 0.01) ** 2)
+    tp = (tp / tp.sum())[None]
+    gen = torch.Generator().manual_seed(0)
+    wp = torch.rand(n, generator=gen, dtype=torch.float64) + 0.1
+    wp = wp / wp.sum()
+    q0 = _quantile_map(wp[None], tp, lag, dt)
+    for _ in range(20):
+        w = wp * (1 + 1e-14 * torch.randn(n, generator=gen, dtype=torch.float64))
+        q = _quantile_map((w / w.sum())[None], tp, lag, dt)
+        assert float((q - q0).abs().max()) < 1e-9
+
+
 @pytest.mark.parametrize("cfg", list(CONFIGS))
 def test_mask_and_dead_trace(cfg):
     nt, dt = 96, 0.004
