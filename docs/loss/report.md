@@ -24,10 +24,10 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 | **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
 | **H.** Optimal transport                    | W1 (Métivier), W2 via CDF (Engquist-Froese / Yang), Sinkhorn divergence, GSOT (graph-space), bounded KR norm on gathers (Métivier) |
-| **I.** Dynamic warping                      | Soft-DTW |
+| **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
 | **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **41 PyTorch loss classes** implementing **≈ 45 named misfits**
+A total of **43 PyTorch loss classes** implementing **≈ 47 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -631,6 +631,53 @@ $$
   inversion with dynamic warping and full-waveform inversion.*
   **Geophysics** 78 (6), R223-R233.
   doi:[10.1190/geo2013-0004.1](https://doi.org/10.1190/geo2013-0004.1)
+
+Penalised form (`penalty` $=\lambda$), with the expected alignment
+$E = \partial\,\mathrm{sDTW}_\gamma/\partial\Delta$:
+
+$$
+\varepsilon_{\gamma,\lambda} = \mathrm{sDTW}_\gamma + \lambda\langle E, I\rangle,\quad I_{ij} = (i-j)^2/n_t^2.
+$$
+
+* Chen, F., Peter, D. & Ravasi, M. (2022). *Cycle-skipping mitigation
+  using misfit measurements based on differentiable dynamic time
+  warping.* **Geophysics** 87 (4), R325-R335.
+  doi:[10.1190/geo2021-0598.1](https://doi.org/10.1190/geo2021-0598.1)
+* Mensch, A. & Blondel, M. (2018). *Differentiable dynamic programming for
+  structured prediction and attention.* **ICML**, PMLR 80.
+  arXiv:[1802.03676](https://arxiv.org/abs/1802.03676)
+
+### I.2 Dynamic time warping — `DTWLoss`
+
+$$
+D(d_{\mathrm s}, d_{\mathrm o}) = \frac{1}{2n_t}\min_F\sum_k \lvert d_{\mathrm s,i(k)} - d_{\mathrm o,j(k)}\rvert\,w(k),\quad w(k) = \Delta i(k) + \Delta j(k),
+$$
+
+over monotone, continuous alignments $F$ with the slope constraint $P$
+(symmetric form, table I).
+
+* Sakoe, H. & Chiba, S. (1978). *Dynamic programming algorithm
+  optimization for spoken word recognition.* **IEEE Trans. Acoust.,
+  Speech, Signal Process.** 26 (1), 43-49.
+  doi:[10.1109/TASSP.1978.1163055](https://doi.org/10.1109/TASSP.1978.1163055)
+
+### I.3 Dynamic-warping traveltime — `DynamicWarpingTraveltimeLoss`
+
+$$
+\tau = \arg\min_{l,\ \lvert\partial l/\partial t\rvert\le\sigma_t}\tfrac12\int\bigl(d_{\mathrm s}(t) - d_{\mathrm o}(t + l(t))\bigr)^2dt,\quad
+\mathcal J = \tfrac12\int\tau^2\,dt,
+$$
+
+with $\tau$ found by dynamic time warping and the adjoint source
+$\tau\,\dot d_{\mathrm o}(t+\tau)/[\dot d_{\mathrm o}(t+\tau)^2 - \ddot d_{\mathrm o}(t+\tau)(d_{\mathrm s}(t) - d_{\mathrm o}(t+\tau))]$.
+
+* Ma, Y. & Hale, D. (2013). *Wave-equation reflection traveltime
+  inversion with dynamic warping and full-waveform inversion.*
+  **Geophysics** 78 (6), R223-R233.
+  doi:[10.1190/geo2013-0004.1](https://doi.org/10.1190/geo2013-0004.1)
+* Hale, D. (2013). *Dynamic warping of seismic images.* **Geophysics**
+  78 (2), S105-S115.
+  doi:[10.1190/geo2012-0327.1](https://doi.org/10.1190/geo2012-0327.1)
 
 ---
 

@@ -73,6 +73,8 @@ def _make(name: str, **kw):
     if name == "LocalTraveltimeLoss":
         kw.setdefault("window", 5.0)  # no default window or lag range
         kw.setdefault("max_lag", 10)
+    if name == "DynamicWarpingTraveltimeLoss":
+        kw.setdefault("max_lag", 10)  # no default lag range
     return cls(**kw)
 
 

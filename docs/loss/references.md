@@ -138,6 +138,10 @@ author.
 * Ma, Y. & Hale, D. (2013). *Wave-equation reflection traveltime inversion
   with dynamic warping and full-waveform inversion.*  **Geophysics** 78 (6),
   R223-R233.  doi:[10.1190/geo2013-0004.1](https://doi.org/10.1190/geo2013-0004.1)
+* Sakoe, H. & Chiba, S. (1978). *Dynamic programming algorithm optimization
+  for spoken word recognition.* **IEEE Trans. Acoust., Speech, Signal
+  Process.** 26 (1), 43-49.
+  doi:[10.1109/TASSP.1978.1163055](https://doi.org/10.1109/TASSP.1978.1163055)
 
 ## F. Convolution / matching-filter
 
@@ -296,6 +300,9 @@ completeness:
   and goodness-of-fit criteria for quantitative comparison of time
   signals.* **Geophys. J. Int.** 178 (2), 813-825.
   doi:[10.1111/j.1365-246X.2009.04177.x](https://doi.org/10.1111/j.1365-246X.2009.04177.x)
+* Le Guen, V. & Thome, N. (2019). *Shape and time distortion loss for
+  training deep time series forecasting models.* **NeurIPS** 32.
+  [arXiv:1909.09020](https://arxiv.org/abs/1909.09020)
 * Lin, J. (1991). *Divergence measures based on the Shannon entropy.*
   **IEEE Trans. Inf. Theory** 37 (1), 145-151.
   doi:[10.1109/18.61115](https://doi.org/10.1109/18.61115)
@@ -303,6 +310,9 @@ completeness:
   **IEEE Trans. Acoust. Speech Signal Process.** 28 (1), 27-34.
   doi:[10.1109/TASSP.1980.1163351](https://doi.org/10.1109/TASSP.1980.1163351)
   (not in the reference library)
+* Mensch, A. & Blondel, M. (2018). *Differentiable dynamic programming
+  for structured prediction and attention.* **ICML**, PMLR 80.
+  [arXiv:1802.03676](https://arxiv.org/abs/1802.03676)
 * Métivier, L., Brossier, R., Mérigot, Q. & Oudet, E. (2019). *A graph
   space optimal transport distance as a generalization of Lp distances:
   application to a seismic imaging inverse problem.* **Inverse

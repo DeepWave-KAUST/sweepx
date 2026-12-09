@@ -22,6 +22,10 @@ LOSSES = sorted(
     # not of the value after a finite number of iterations.  It is checked
     # against the exact maximum in test_paper_eqs_ot.py.
     and n != "KantorovichRubinsteinLoss"
+    # Integer shifts make the dynamic-warping traveltime misfit piecewise
+    # constant; its gradient is the adjoint source of Ma & Hale (2013, eq.
+    # A-7), checked in test_paper_eqs_dtw.py.
+    and n != "DynamicWarpingTraveltimeLoss"
 )
 # L1 has a kink at zero residual; every other loss is smooth at the test point.
 RTOL = {"SinkhornLoss": 1e-4}
@@ -85,12 +89,19 @@ OPTIONS = [
     # eq. 11 jumps across the flat parts, and central differences of every
     # step size cross such jumps (with or without the stereo term).
     ("OTMFLoss", {"stereo": 0.5, "target": "gaussian", "sigma": 0.03}),
+    ("SoftDTWLoss", {"band": 4}),
+    ("SoftDTWLoss", {"gamma": 0.1, "divergence": False, "penalty": 9.0}),
+    ("SoftDTWLoss", {"gamma": 0.1, "divergence": False, "penalty": 9.0, "band": 6}),
+    ("DTWLoss", {"slope": 0}),
+    ("DTWLoss", {"slope": 2, "band": 6, "cost": "squared"}),
 ]
 
 
 @pytest.mark.parametrize("name,kw", OPTIONS, ids=[f"{n}-{k}" for n, k in OPTIONS])
 def test_directional_derivative_of_options(name, kw):
-    _check(name, getattr(L, name)(dt=DT, **kw))
+    if "dt" in inspect.signature(getattr(L, name).__init__).parameters:
+        kw = {"dt": DT, **kw}
+    _check(name, getattr(L, name)(**kw))
 
 
 def _check(name, loss):

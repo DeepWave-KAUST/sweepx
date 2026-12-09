@@ -29,6 +29,11 @@ from .correlation import (
 )
 from .damped_deconvolution import DampedDeconvolutionLoss, damped_deconvolution_loss
 from .deconvolution import DeconvolutionLoss, deconvolution_loss
+from .dtw import DTWLoss, dtw_loss
+from .dynamic_warping import (
+    DynamicWarpingTraveltimeLoss,
+    dynamic_warping_traveltime_loss,
+)
 from .envelope import EnvelopeLoss, envelope_loss
 from .exponentiated_phase import (
     ExponentiatedPhaseLoss,
@@ -104,6 +109,8 @@ __all__ = [
     "DampedDeconvolutionLoss",
     "DampedL2Loss",
     "DeconvolutionLoss",
+    "DTWLoss",
+    "DynamicWarpingTraveltimeLoss",
     "EnvelopeLoss",
     "EnvelopePhaseLoss",
     "ExponentiatedPhaseLoss",
@@ -145,6 +152,8 @@ __all__ = [
     "damped_deconvolution_loss",
     "damped_l2_loss",
     "deconvolution_loss",
+    "dtw_loss",
+    "dynamic_warping_traveltime_loss",
     "envelope_loss",
     "envelope_phase_loss",
     "exponentiated_phase_loss",

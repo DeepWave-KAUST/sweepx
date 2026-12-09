@@ -8,7 +8,7 @@
 | **B.  Correlation / amplitude-normalised** | trace-normalised L2, global correlation (NCC), local normalised cross-correlation, local similarity (Fomel, shaping regularisation), multiscale SSIM |
 | **C.  Envelope / phase (Hilbert, Gabor)** | envelope, log-envelope ratio, instantaneous phase, combined envelope+phase, exponentiated phase, time-frequency phase |
 | **D.  Frequency / Laplace domain** | Pratt frequency-domain L2, Shin-Min log misfit, phase-only & amplitude-only, logarithmic Laplace-domain misfit, damped L2 |
-| **E.  Travel-time / warping** | cross-correlation travel-time, local traveltime, soft-DTW |
+| **E.  Travel-time / warping** | cross-correlation travel-time, local traveltime, soft-DTW (with the penalty of Chen et al. 2022), dynamic time warping (Sakoe–Chiba), dynamic-warping traveltime (Ma–Hale) |
 | **F.  Convolution / matching-filter** | AWI, deconvolution-based, deconvolution of damped data, OT of the matching filter (OTMF), stereo OTMF, adaptive matching filter (AMF) |
 | **G.  Normalized integration method (NIM)** | NIM / CDF L2 |
 | **H.  Optimal transport and divergences** | trace-by-trace 1-D W1, W2 via CDF, Sinkhorn, GSOT, bounded Kantorovich-Rubinstein norm on whole gathers, Jensen–Shannon divergence |
