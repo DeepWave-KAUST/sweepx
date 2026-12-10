@@ -433,6 +433,12 @@ markdown_extensions:
   - toc:
       permalink: true
 
+# hooks/asset_versions.py appends ?v=<content hash> to the local entries of
+# extra_css and extra_javascript, so a deploy that changes one reaches browsers
+# that cached the old copy.
+hooks:
+  - hooks/asset_versions.py
+
 # KaTeX is vendored (the npm 0.16.9 dist files, woff2 fonts only) rather than
 # left to the privacy plugin: katex.min.css loads its fonts by relative URL,
 # which the plugin does not follow, so the math fonts would go missing.
