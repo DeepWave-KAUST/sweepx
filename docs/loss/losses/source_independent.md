@@ -13,7 +13,7 @@ by the global correlation norm (Song et al. 2025).
 | Quantity | Formula | Paper |
 |---|---|---|
 | Convolved traces | $u_{i,j} * d_{i,k} = g^u_{i,j} * g^d_{i,k} * s^u * s^d$, $\ d_{i,j} * u_{i,k} = g^d_{i,j} * g^u_{i,k} * s^u * s^d$ | Choi & Alkhalifah 2011, eq. 4 |
-| L2 misfit | $E = \displaystyle\sum_i\sum_j \tfrac12\lVert u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\rVert^2$ | Choi & Alkhalifah 2011, eqs. 3 and 5 |
+| L2 misfit | $E = \displaystyle\sum_i\sum_j \tfrac12\lVert u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\rVert^2$, over the lags $0, \dots, n_t - 1$ | Choi & Alkhalifah 2011, eqs. 3 and 5 |
 | First correlated residual | $r'_{i,j} = d_{i,k} \otimes (u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$ | eq. 13 |
 | Second correlated residual | $r''_{i,j} = -d_{i,j} \otimes (u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$, back-propagated at the reference receiver | eq. 14 |
 | Correlation misfit | $J_\mathrm{new}(v) = \displaystyle\sum_s\sum_r \int -\frac{u_s(x_r) * d_s(x_k)}{\lVert u_s(x_r) * d_s(x_k)\rVert_2}\cdot\frac{d_s(x_r) * u_s(x_k)}{\lVert d_s(x_r) * u_s(x_k)\rVert_2}\,\mathrm dt$ | Song et al. 2025, eq. 4 |
@@ -34,8 +34,14 @@ of $J_\mathrm{new}$ is $-1$.
 
 ## Differences from the papers
 
-* The convolution is the full linear convolution ($2n_t - 1$ samples),
-  computed with zero-padded FFTs.  The papers do not state the length.
+* The papers do not state the length of the convolutions.  Eq. 4 holds for
+  records of infinite length.  For causal records cut at $n_t$ samples the
+  two products are equal at the lags $0, \dots, n_t - 1$ and differ at the
+  later lags, where the cut has removed part of each record.
+  `SourceIndependentL2Loss` therefore sums eq. 3 over the lags of the record
+  only, so $E = 0$ at the true model for any wavelet.
+  `SourceIndependentCorrelationLoss` keeps the full linear convolution
+  ($2n_t - 1$ samples).  Both use zero-padded FFTs.
 * `reduction="mean"` averages over the traces; the papers sum.
 * Both papers prefer a near-offset reference trace.  For the reference
   trace itself ($j = k$) both products are equal: it adds nothing to $E$ and
@@ -61,11 +67,14 @@ of $J_\mathrm{new}$ is $-1$.
 
 * A delay or a scale common to all traces of a shot looks like a change of
   the wavelet and is not seen by either misfit.
-* Eq. 4 cancels the wavelets for records of infinite length.  For records of
-  $n_t$ samples the two products agree at the lags below $n_t$ and differ at
-  the later lags.  In the Choi & Alkhalifah (2011) example below, $E$ for
-  the true model with the wrong wavelet is 1 % of $E$ for the starting model,
-  and all of it lies at lags beyond the record.
+* In the Choi & Alkhalifah (2011) example below, $E$ for the true model
+  with the wrong wavelet is $2\times10^{-11}$ of $E$ for the starting model,
+  the rounding of the single-precision modelling.  Summed over all
+  $2n_t - 1$ lags it would be 1 %, all of it from the lags beyond the
+  record.
+* Because the norm stops at the end of the record, the gradient fades
+  towards the last samples: at time $t$ it collects the residual of the
+  lags from $t$ to the end of the record only.
 * The modelled reference trace acts as a low-pass filter on the observed
   data: the first correlated residual has the band of the modelling wavelet
   (Choi & Alkhalifah 2011).
@@ -115,7 +124,8 @@ SourceIndependentCorrelationLoss(ref_trace=[3, 5, 7], offset_one=True)(syn, obs)
 
 `tests/loss/test_paper_eqs_si_mpbae.py` checks eqs. 3 and 5 of Choi &
 Alkhalifah and eq. 4 of Song et al. against `np.convolve`, that both misfits
-are blind to the wavelet while a moved trace is seen, that the gradient of
+are blind to the wavelet while a moved trace is seen, that $E$ stays zero
+for a wrong wavelet when the record cuts events off, that the gradient of
 $E$ is the correlated residuals of eqs. 13 and 14, the checks on the
 reference trace, that the average reference uses the live traces and that a
 masked reference trace drops its shot.  `tests/loss/test_gradient_fd.py`

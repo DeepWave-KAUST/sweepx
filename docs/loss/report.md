@@ -217,6 +217,8 @@ $$
 E = \sum_{i,j}\tfrac12\bigl\|u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\bigr\|^2 .
 $$
 
+The norm runs over the lags $0, \dots, n_t - 1$ of the record, where the
+products of two cut records are equal at the true model for any wavelet.
 Its gradient with respect to $u_{i,j}$ is the first correlated residual
 $d_{i,k}\otimes(u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$, plus the sum of the
 second correlated residuals at the reference receiver.

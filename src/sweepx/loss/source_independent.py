@@ -22,9 +22,10 @@ products:
 
       E = \\sum_i\\sum_j \\frac12
           \\bigl\\lVert u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\\bigr\\rVert^2
-      \\quad\\text{(Choi \\& Alkhalifah 2011, eqs. 3 and 5)};
+      \\quad\\text{(Choi \\& Alkhalifah 2011, eqs. 3 and 5)},
 
-  the reference is one trace or the average of the traces of the gather.
+  over the lags :math:`0, \\dots, n_t - 1` of the record; the reference is one
+  trace or the average of the traces of the gather.
 * :class:`SourceIndependentCorrelationLoss`, the global correlation norm of
   Song et al. (2025),
 
@@ -45,12 +46,15 @@ products:
 
 Differences from the papers
 ---------------------------
-* The convolution is the full linear convolution (``2 nt - 1`` samples),
-  computed with zero-padded FFTs.  The papers do not state the length.
-  Eq. 4 cancels the wavelets for records of infinite length.  For records
-  of ``nt`` samples the two products agree at the lags below ``nt`` and
-  differ at the later lags, so at the true model with a different wavelet
-  the misfit is small but not zero.
+* The papers do not state the length of the convolutions.  Eq. 4 holds for
+  records of infinite length.  For causal records cut at ``nt`` samples the
+  two products are equal at the lags ``0 .. nt - 1`` and differ at the
+  later lags, where the cut has removed part of each record.
+  :class:`SourceIndependentL2Loss` therefore sums eq. 3 over the lags
+  ``0 .. nt - 1`` only, so the misfit of the true model is zero for any
+  wavelet.  :class:`SourceIndependentCorrelationLoss` keeps the full linear
+  convolution (``2 nt - 1`` samples).  Both are computed with zero-padded
+  FFTs.
 * ``reduction="mean"`` averages over the traces; the papers sum.
 * The reference trace :math:`k` is one receiver index for all shots or one
   index per shot; both papers prefer a near-offset trace.  For the
@@ -253,8 +257,10 @@ class SourceIndependentL2Loss(BaseFWILoss):
             D_k = D[shots, :, k].unsqueeze(2)
             if keep is not None:
                 keep = keep & keep[shots, k].unsqueeze(1)
-        # eq. 3: u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}
-        r = torch.fft.irfft(U * D_k - D * U_k, n=m, dim=1)[:, : 2 * nt - 1]
+        # eq. 3: u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}, at the lags of the
+        # record, where the products of the cut records are equal at the
+        # true model (eq. 4).
+        r = torch.fft.irfft(U * D_k - D * U_k, n=m, dim=1)[:, :nt]
         per_trace = 0.5 * (r * r).sum(dim=1)                   # eq. 5, (ns, nr, nc)
 
         if keep is not None:

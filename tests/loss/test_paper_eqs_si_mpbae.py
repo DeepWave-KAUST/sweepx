@@ -45,6 +45,7 @@ def test_si_l2_is_eq3_and_eq5(ref):
             uk, dk = u[s, :, k, 0], d[s, :, k, 0]
         for j in range(nr):
             r = np.convolve(u[s, :, j, 0], dk) - np.convolve(d[s, :, j, 0], uk)   # eq. 3
+            r = r[:nt]                                         # lags of the record
             total += 0.5 * np.dot(r, r)                                           # eq. 5
     U, D = torch.tensor(u), torch.tensor(d)
     val = SourceIndependentL2Loss(ref_trace=ref, reduction="sum")(U, D)
@@ -76,6 +77,30 @@ def test_si_l2_does_not_depend_on_the_wavelet_eq4(ref):
     assert float(val.abs().max()) < 1e-12 * scale
 
 
+@pytest.mark.parametrize("ref", [1, "mean"])
+def test_si_l2_wavelet_cancels_for_events_cut_by_the_record_end(ref):
+    """Events at the end of the record are cut differently by the two
+    wavelets; the products still agree at the lags of the record."""
+    rng = np.random.default_rng(7)
+    nt, nr = 80, 4
+    green = np.zeros((nt, nr))
+    for r in range(nr):
+        green[60 + 4 * r, r] = 1.0 + rng.random()
+        green[20 + 3 * r, r] = -0.5
+    t = np.arange(30) * 4e-3
+    w_true = (1 - 2 * (math.pi * 15 * (t - 0.05)) ** 2) * np.exp(-(math.pi * 15 * (t - 0.05)) ** 2)
+    w_wrong = 2.0 * np.gradient(np.exp(-0.5 * ((t - 0.06) / 0.012) ** 2))
+    conv = lambda w: np.stack([np.convolve(green[:, r], w)[:nt] for r in range(nr)], -1)
+    obs, syn = torch.tensor(conv(w_true))[None, :, :, None], torch.tensor(conv(w_wrong))[None, :, :, None]
+    # The full products of the cut records differ beyond the record.
+    full = np.convolve(syn[0, :, 0, 0], obs[0, :, 1, 0]) - np.convolve(obs[0, :, 0, 0], syn[0, :, 1, 0])
+    assert np.abs(full[nt:]).max() > 0.05 * np.abs(full).max()
+    moved = obs.clone()
+    moved[0, :, 2] = torch.roll(obs[0, :, 2], 5, 0)
+    scale = float(SourceIndependentL2Loss(ref_trace=ref)(syn, moved))
+    assert float(SourceIndependentL2Loss(ref_trace=ref)(syn, obs)) < 1e-20 * scale
+
+
 def test_si_l2_gradient_is_the_correlated_residuals_eq13_eq14():
     u, d = _gathers(ns=1, nt=40, nr=4, seed=5)
     k = 1
@@ -84,7 +109,10 @@ def test_si_l2_gradient_is_the_correlated_residuals_eq13_eq14():
         SourceIndependentL2Loss(ref_trace=k, reduction="sum")(U, torch.tensor(d)), U)
     g = g.numpy()[0, :, :, 0]
     u, d = u[0, :, :, 0], d[0, :, :, 0]
+    nt = u.shape[0]
+    # residual of eq. 3 at the lags of the record, zero beyond
     res = [np.convolve(u[:, j], d[:, k]) - np.convolve(d[:, j], u[:, k]) for j in range(4)]
+    res = [np.r_[r[:nt], np.zeros(nt - 1)] for r in res]
     for j in range(4):
         first = np.correlate(res[j], d[:, k], mode="valid")                    # eq. 13
         if j != k:
