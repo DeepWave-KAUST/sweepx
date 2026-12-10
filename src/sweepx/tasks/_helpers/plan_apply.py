@@ -10,16 +10,19 @@ def _apply_model_plan_to_fwi(
 ):
     """Apply ``spec.model_plan`` (Gap 2): crop each loaded vp array to the
     window + shift / drop sources / receivers so their grid indices line up
-    with the cropped model.
+    with the cropped model. A source or receiver outside the kept model that
+    the plan does not drop raises (``sweepx.io.plan.apply_model_plan``).
 
     Returns:
         cropped_vp_by_name: dict[name -> cropped ndarray]
         sources_idx_new, receivers_idx_new (or unchanged if no plan / no drop)
         keep_shots_mask (None when drop_outside_sources is False)
+        keep_receivers_mask (``(nrec,)`` boolean over the input receiver
+        axis, the same for every shot; None without a plan)
     """
     if spec.model_plan is None:
         return ({name: vp for name, vp in init_models_loaded},
-                sources_idx, receivers_idx, None)
+                sources_idx, receivers_idx, None, None)
 
     plan = spec.model_plan
     from sweepx.io.plan import ModelPlan, apply_model_plan
@@ -67,7 +70,10 @@ def _apply_model_plan_to_fwi(
     gg, _ = new_pg.to_grid(
         dh=(float(dh),) * pg.ndim, dedupe=False,
     )
-    return cropped_by_name, gg.sources.astype(np.int64), gg.receivers.astype(np.int64), keep_mask
+    rec_keep = np.zeros(receivers_idx.shape[1], dtype=bool)
+    rec_keep[new_pg.meta["model_plan_receiver_keep"]] = True
+    return (cropped_by_name, gg.sources.astype(np.int64), gg.receivers.astype(np.int64),
+            keep_mask, rec_keep)
 
 
 def _model_plan_crop_box(spec, native_shape, dh: float):

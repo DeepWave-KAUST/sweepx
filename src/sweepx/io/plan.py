@@ -6,7 +6,7 @@ Two complementary planners:
   shots (range / stride / explicit list), receivers (stride / offset window),
   time axis (resample / decimate / truncate).
 - :class:`ModelPlan` crops a velocity model to a region of interest and
-  optionally drops sources / receivers that fall outside the kept window.
+  drops, or refuses, sources / receivers that fall outside the kept model.
 
 Both classes are plain dataclasses — the matching Pydantic schemas live in
 ``sweepx.tasks`` and translate to these at task-build time.
@@ -257,16 +257,31 @@ class ModelPlan:
     x_window_m, y_window_m, z_window_m
         ``(low, high)`` inclusive windows in meters. ``None`` keeps the
         full axis.
-    drop_outside_sources, drop_outside_receivers
-        When ``True`` (default) acquisition geometry entries whose
-        physical position falls outside the kept window are dropped.
+    drop_outside_sources
+        ``True`` (default): a shot whose source lies outside the kept model
+        is dropped. ``False``: such a source raises, as sweep refuses a
+        source outside the model.
+    drop_outside_receivers
+        ``False`` (default): a receiver of a kept shot outside the kept
+        model raises. sweep refuses a receiver outside the model, its
+        absorbing pad included, so it cannot be kept. ``True``: those
+        receivers are dropped. They must be the same receivers in every
+        kept shot (a fixed spread), since the receiver axis stays the same
+        for every shot; a spread that moves with the shot raises.
+        ``geom.meta["model_plan_receiver_keep"]`` lists the receivers kept,
+        as indices into the input receiver axis, to slice the observed
+        data with.
+
+    A point is inside the kept model when it lies in every window and
+    snaps (to the nearest cell, as :meth:`PhysicalGeometry.to_grid` does)
+    onto a cell of the cropped model.
     """
 
     x_window_m: tuple[float, float] | None = None
     y_window_m: tuple[float, float] | None = None
     z_window_m: tuple[float, float] | None = None
     drop_outside_sources: bool = True
-    drop_outside_receivers: bool = True
+    drop_outside_receivers: bool = False
 
     def __post_init__(self) -> None:
         for name in ("x_window_m", "y_window_m", "z_window_m"):
@@ -309,7 +324,7 @@ def apply_model_plan(
         or ``(dz, dy, dx)`` for 3-D.
     geom
         Optional acquisition. If given, sources / receivers outside the
-        cropped window are dropped per the plan's flags. The returned
+        kept model are dropped, or raise, per the plan's flags. The returned
         geometry has its physical positions **rebased** so that the new
         cropped origin sits at ``(0, 0)``.
     origin_xyz_m
@@ -322,11 +337,22 @@ def apply_model_plan(
     vp_out : np.ndarray
         Cropped model.
     geom_out : PhysicalGeometry | None
-        Cropped + rebased geometry, or ``None`` if no geom was given.
+        Cropped + rebased geometry, or ``None`` if no geom was given. Its
+        ``meta["model_plan_receiver_keep"]`` gives the receivers kept (see
+        :class:`ModelPlan`); the obs slice is ``obs[..., keep]`` along the
+        receiver axis.
     keep_shots_mask : np.ndarray | None
         ``(nshots,)`` boolean — surviving shots. ``None`` if no geom given
         or ``drop_outside_sources=False``. The corresponding obs slice is
         ``obs[keep_shots_mask]``.
+
+    Raises
+    ------
+    ValueError
+        A source outside the kept model with ``drop_outside_sources=False``;
+        a receiver outside it with ``drop_outside_receivers=False``; with
+        ``drop_outside_receivers=True``, receivers outside it that differ
+        between shots, or no receiver left inside.
     """
     if vp.ndim not in (2, 3):
         raise ValueError(f"apply_model_plan supports 2-D or 3-D vp; got ndim={vp.ndim}")
@@ -364,55 +390,101 @@ def apply_model_plan(
 
     if geom is None:
         return vp_out, None, None
+    if geom.ndim != vp.ndim:
+        raise ValueError(f"geometry ndim={geom.ndim} does not match vp.ndim={vp.ndim}")
 
     # Geometry's axes are in (x, z) or (x, y, z) order — opposite of vp.
-    # Build a window per geometry axis from plan windows.
-    new_origin_geom = (
-        (new_origin[1], new_origin[0])
-        if geom.ndim == 2
-        else (new_origin[2], new_origin[1], new_origin[0])
-    )
-    geom_window_geom = (
+    origin_g = np.asarray(new_origin[::-1], dtype="float64")
+    dh_g = np.asarray(dh[::-1], dtype="float64")
+    n_g = np.asarray(vp_out.shape[::-1], dtype=np.int64)
+    windows = (
         (plan.x_window_m, plan.z_window_m)
         if geom.ndim == 2
         else (plan.x_window_m, plan.y_window_m, plan.z_window_m)
     )
+    names = "xz" if geom.ndim == 2 else "xyz"
+    # The kept model in metres, for the messages: the window cut by the model.
+    lo_m = origin_g.copy()
+    hi_m = origin_g + (n_g - 1) * dh_g
+    for axis, win in enumerate(windows):
+        if win is not None:
+            lo_m[axis] = max(lo_m[axis], win[0])
+            hi_m[axis] = min(hi_m[axis], win[1])
+    kept_model = ", ".join(f"{names[a]} {lo_m[a]:g}..{hi_m[a]:g} m"
+                           for a in range(geom.ndim))
 
-    def _in_window(pts_xyz: np.ndarray) -> np.ndarray:
-        ok = np.ones(pts_xyz.shape[:-1], dtype=bool)
-        for axis, win in enumerate(geom_window_geom):
-            if win is None:
-                continue
-            ok &= (pts_xyz[..., axis] >= win[0]) & (pts_xyz[..., axis] <= win[1])
+    def _inside(pts_xyz: np.ndarray) -> np.ndarray:
+        # In every window, and snapped (as to_grid rounds) onto a cell of
+        # the cropped model -- the points sweep accepts.
+        idx = np.round((pts_xyz - origin_g) / dh_g)
+        ok = np.all((idx >= 0) & (idx <= n_g - 1), axis=-1)
+        for axis, win in enumerate(windows):
+            if win is not None:
+                ok &= (pts_xyz[..., axis] >= win[0]) & (pts_xyz[..., axis] <= win[1])
         return ok
 
+    def _span(pts_xyz: np.ndarray) -> str:
+        flat = pts_xyz.reshape(-1, geom.ndim)
+        return ", ".join(f"{names[a]} {flat[:, a].min():g}..{flat[:, a].max():g} m"
+                         for a in range(geom.ndim))
+
+    src_in = _inside(geom.sources_xyz_m)
     if plan.drop_outside_sources:
-        src_keep = _in_window(geom.sources_xyz_m)
+        src_keep = src_in
     else:
+        if not src_in.all():
+            raise ValueError(
+                f"ModelPlan: {int((~src_in).sum())} source(s) lie outside the kept "
+                f"model ({kept_model}); the sources span "
+                f"{_span(geom.sources_xyz_m)}. sweep refuses a source outside the "
+                "model. Set drop_outside_sources=True to drop those shots, or widen "
+                "the window to hold them.")
         src_keep = np.ones(geom.nshots, dtype=bool)
 
     sources_kept = geom.sources_xyz_m[src_keep]
     receivers_kept = geom.receivers_xyz_m[src_keep]
 
-    if plan.drop_outside_receivers:
-        # Per-shot mask, but receivers axis must stay uniform. Simplest:
-        # only zero out — caller can still propagate with whatever sweep
-        # does for "receivers" outside the model (which is OK if the
-        # source position is inside). We do NOT shrink the receiver axis
-        # here for shape stability; the caller can layer a DataPlan offset
-        # filter on top if they want to actually drop them.
-        pass
+    rec_in = _inside(receivers_kept)                 # (nshots_kept, nrec)
+    rec_keep = np.arange(geom.nreceivers, dtype=np.int64)
+    if rec_in.size and not rec_in.all():
+        n_out = int((~rec_in).sum())
+        n_shots_out = int((~rec_in).any(axis=1).sum())
+        where = (f"{n_out} receiver(s) in {n_shots_out} of {rec_in.shape[0]} "
+                 f"kept shot(s)")
+        if not plan.drop_outside_receivers:
+            raise ValueError(
+                f"ModelPlan: {where} lie outside the kept model ({kept_model}); "
+                f"the receivers span {_span(receivers_kept)}. sweep refuses a "
+                "receiver outside the model, its absorbing pad included, so they "
+                "cannot be kept. Widen the window to hold them, or set "
+                "drop_outside_receivers=True to drop them.")
+        if not np.all(rec_in == rec_in[0:1]):
+            raise ValueError(
+                f"ModelPlan: drop_outside_receivers=True, but the receivers outside "
+                f"the kept model ({kept_model}) differ from shot to shot ({where}), "
+                "and the receiver axis must stay the same for every shot. Widen the "
+                "window to hold the whole spread of every kept shot (the receivers "
+                f"span {_span(receivers_kept)}), or read the data through a task's "
+                "obs.plan, which drops them trace by trace.")
+        rec_keep = np.flatnonzero(rec_in[0]).astype(np.int64)
+        if rec_keep.size == 0:
+            raise ValueError(
+                f"ModelPlan: no receiver of the kept shots lies inside the kept "
+                f"model ({kept_model}); the receivers span {_span(receivers_kept)}.")
+        receivers_kept = receivers_kept[:, rec_keep]
 
     # Rebase to cropped origin
-    sources_rb = sources_kept - np.asarray(new_origin_geom, dtype="float64")
-    receivers_rb = receivers_kept - np.asarray(new_origin_geom, dtype="float64")
+    new_origin_geom = tuple(float(o) for o in origin_g)
+    sources_rb = sources_kept - origin_g
+    receivers_rb = receivers_kept - origin_g
 
     geom_out = PhysicalGeometry(
         sources_xyz_m=sources_rb,
         receivers_xyz_m=receivers_rb,
         dt=geom.dt,
         nt=geom.nt,
-        meta={**geom.meta, "model_plan_origin_m": new_origin_geom},
+        meta={**geom.meta, "model_plan_origin_m": new_origin_geom,
+              "model_plan_receiver_keep": rec_keep},
     )
     return vp_out, geom_out, src_keep if plan.drop_outside_sources else None
 

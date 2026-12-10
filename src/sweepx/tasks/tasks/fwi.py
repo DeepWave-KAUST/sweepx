@@ -542,9 +542,12 @@ def _geometry_with_model_plan(spec, init_models, shape, native_shape, solver,
                                   dist_info):
     """Shot / receiver grid indices from ``geometry``; with ``model_plan`` set,
     the cropped models, the geometry on the cropped grid and a solver of that
-    shape as well."""
+    shape as well. ``model_plan_rec_keep`` (None without a plan) is the
+    ``(nrec,)`` boolean mask of the receivers the plan kept, over the
+    geometry's receiver axis."""
     model_plan_cropped = None
     model_plan_keep = None
+    model_plan_rec_keep = None
     crop_box = None
     sources, receivers = _build_geometry_2d(
         spec.geometry, shape, dh=spec.grid.dh, segy_cache=segy_cache,
@@ -565,15 +568,18 @@ def _geometry_with_model_plan(spec, init_models, shape, native_shape, solver,
                 loaded_originals.append(
                     (ref.name, _model_array(ref))
                 )
-        model_plan_cropped, sources, receivers, model_plan_keep = _apply_model_plan_to_fwi(
+        nrec = int(receivers.shape[1])
+        (model_plan_cropped, sources, receivers, model_plan_keep,
+         model_plan_rec_keep) = _apply_model_plan_to_fwi(
             spec, loaded_originals, sources, receivers, spec.grid.dh,
         )
         crop_box = _model_plan_crop_box(spec, native_shape, spec.grid.dh)
         new_shape = next(iter(model_plan_cropped.values())).shape
         if dist_info.is_root:
+            n_src = nshots if model_plan_keep is None else int(model_plan_keep.sum())
             print(f"[model_plan] vp shape {shape} -> {new_shape}, "
-                  f"sources kept: {int((model_plan_keep is None) or model_plan_keep.sum())}"
-                  f"/{nshots}")
+                  f"sources kept: {n_src}/{nshots}, "
+                  f"receivers kept: {int(model_plan_rec_keep.sum())}/{nrec}")
         shape = tuple(new_shape)
         nshots = int(sources.shape[0])
         # Rebuild solver at the cropped grid.
@@ -582,7 +588,7 @@ def _geometry_with_model_plan(spec, init_models, shape, native_shape, solver,
             effective_dt, effective_nt, dev,
         )
     return (sources, receivers, nshots, shape, solver, model_plan_cropped,
-            model_plan_keep, crop_box)
+            model_plan_keep, model_plan_rec_keep, crop_box)
 
 
 def _inversion_water(spec, native_shape, crop_box, shape, inv_by_name,
@@ -845,9 +851,13 @@ def _pristine_obs_snapshot(obs, dist_info):
 
 
 def _pristine_physical_geometry(spec, segy_cache, mat, sources, receivers,
-                                    effective_dt, effective_nt):
+                                    effective_dt, effective_nt, *, model_plan=None):
     """Un-rounded physical shot / receiver positions (m) the stages snap to
-    their grids. ``mat`` is the materialised ``obs.plan`` dataset, or None."""
+    their grids. ``mat`` is the materialised ``obs.plan`` dataset, or None.
+    ``model_plan`` is ``(keep_shots_mask, keep_receivers_mask, crop_box)``
+    from the conventional path's crop, or None: the SEG-Y positions are of
+    the whole model, so the crop's shots, receivers and origin apply to them
+    too."""
     from sweepx.io.geometry import PhysicalGeometry
 
     pristine_physical_geom = None
@@ -858,9 +868,20 @@ def _pristine_physical_geometry(spec, segy_cache, mat, sources, receivers,
         for payload in segy_cache.values():
             pg_orig = payload.get("physical_geometry") if isinstance(payload, dict) else None
             if pg_orig is not None and hasattr(pg_orig, "sources_xyz_m"):
+                src_m = np.asarray(pg_orig.sources_xyz_m, dtype="float64")
+                rec_m = np.asarray(pg_orig.receivers_xyz_m, dtype="float64")
+                if model_plan is not None:
+                    shot_keep, rec_keep, crop_box = model_plan
+                    if shot_keep is not None:
+                        src_m, rec_m = src_m[shot_keep], rec_m[shot_keep]
+                    if rec_keep is not None:
+                        rec_m = rec_m[:, rec_keep]
+                    # crop_box starts are cells along the model axes (z, x);
+                    # positions are (x, z).
+                    offset = np.asarray(crop_box[0][::-1], dtype="float64") * float(spec.grid.dh)
+                    src_m, rec_m = src_m - offset, rec_m - offset
                 pristine_physical_geom = PhysicalGeometry(
-                    sources_xyz_m=np.asarray(pg_orig.sources_xyz_m, dtype="float64"),
-                    receivers_xyz_m=np.asarray(pg_orig.receivers_xyz_m, dtype="float64"),
+                    sources_xyz_m=src_m, receivers_xyz_m=rec_m,
                     dt=effective_dt, nt=effective_nt,
                 )
                 break
@@ -1144,6 +1165,7 @@ class FWIRunnerMixin:
         )
         model_plan_cropped: dict | None = None
         model_plan_keep: "np.ndarray | None" = None
+        model_plan_rec_keep: "np.ndarray | None" = None
         if _obs_plan_mat:
             (_mat, sources, receivers, obs, shape, model_plan_cropped, crop_box,
              nshots, solver) = _materialized_plan_dataset(
@@ -1151,7 +1173,7 @@ class FWIRunnerMixin:
                 dist_info)
         else:
             (sources, receivers, nshots, shape, solver, model_plan_cropped,
-             model_plan_keep, crop_box) = _geometry_with_model_plan(
+             model_plan_keep, model_plan_rec_keep, crop_box) = _geometry_with_model_plan(
                 spec, init_models, shape, native_shape, solver, segy_cache,
                 effective_dt, effective_nt, dev, dist_info)
 
@@ -1183,14 +1205,15 @@ class FWIRunnerMixin:
             dist_info)
 
         # 5) Generate or load obs. Every rank does this independently (deterministic).
-        # When model_plan dropped shots, the obs loader still produces the
-        # ORIGINAL shot count for npy / SEG-Y paths (they don't know about the
-        # crop). Generate obs at the original nshots first, then mask.
-        # (The obs.plan single-source path already produced ``obs`` above.)
+        # When model_plan dropped shots or receivers, the obs loader still
+        # produces the ORIGINAL shots and receivers for npy / SEG-Y paths (they
+        # don't know about the crop). Load obs at the original shape first, then
+        # slice. (The obs.plan single-source path already produced ``obs``.)
         if not _obs_plan_mat:
             sources, receivers, obs, nshots = self._load_static_obs(
                 spec, equation_cls, solver, wavelet, sources, receivers, shape,
-                dev, nshots, model_plan_keep, segy_cache)
+                dev, nshots, model_plan_keep, segy_cache,
+                model_plan_rec_keep=model_plan_rec_keep)
 
         # 6) Optimizer. The LR scheduler is bound at each stage entry in the
         # stage loop (_bind_stage_scheduler): one schedule over the whole run,
@@ -1281,7 +1304,9 @@ class FWIRunnerMixin:
         # every dh ≥ initial.
         pristine_physical_geom = _pristine_physical_geometry(
             spec, segy_cache, _mat if _obs_plan_mat else None, sources,
-            receivers, effective_dt, effective_nt)
+            receivers, effective_dt, effective_nt,
+            model_plan=(None if _obs_plan_mat or spec.model_plan is None
+                        else (model_plan_keep, model_plan_rec_keep, crop_box)))
 
         # ``pristine_dt`` is the sampling interval of the obs we just snapped
         # — NOT the solver's dt. For SEG-Y obs the runner did NOT resample
@@ -2272,16 +2297,17 @@ class FWIRunnerMixin:
             self._csg_grad_dumped = True
 
     def _load_static_obs(self, spec, equation_cls, solver, wavelet, sources,
-                         receivers, shape, dev, nshots, model_plan_keep, segy_cache):
+                         receivers, shape, dev, nshots, model_plan_keep, segy_cache,
+                         *, model_plan_rec_keep=None):
         """Generate or load the obs of every shot, then apply ``data_plan``.
 
-        When model_plan dropped shots, the obs loader still produces the
-        ORIGINAL shot count for npy / SEG-Y paths (they don't know about the
-        crop): obs is made at the original nshots first, then masked."""
-        if model_plan_keep is not None and (
-            spec.obs.npy_path is not None or spec.obs.segy is not None
-            or spec.obs.segy_index is not None
-        ):
+        When model_plan dropped shots or receivers, the obs loader still
+        produces the ORIGINAL shots and receivers for npy / SEG-Y paths (they
+        don't know about the crop): obs is loaded at the original shape first,
+        then sliced. Synthetic obs are modelled with the kept geometry."""
+        loaded = (spec.obs.npy_path is not None or spec.obs.segy is not None
+                  or spec.obs.segy_index is not None)
+        if model_plan_keep is not None and loaded:
             original_nshots = int(model_plan_keep.size)
             obs = self._fwi_generate_obs(
                 spec, equation_cls, solver, wavelet,
@@ -2295,6 +2321,19 @@ class FWIRunnerMixin:
                 sources, receivers, shape, dev, nshots,
                 segy_cache=segy_cache,
             )
+        if (model_plan_rec_keep is not None and loaded
+                and not model_plan_rec_keep.all()):
+            import torch
+            # Canonical (nshots, nt, nrec[, nfield]), as for data_plan.
+            receiver_axis = -2 if obs.ndim >= 4 else -1
+            nrec_obs = int(obs.shape[receiver_axis])
+            if nrec_obs != model_plan_rec_keep.size:
+                raise ValueError(
+                    f"obs has {nrec_obs} receivers per shot but the geometry "
+                    f"{model_plan_rec_keep.size}, so the receivers model_plan "
+                    "dropped cannot be cut out of it")
+            idx = torch.as_tensor(np.flatnonzero(model_plan_rec_keep), device=obs.device)
+            obs = obs.index_select(obs.ndim + receiver_axis, idx)
 
         # 5b) Apply data_plan (and reject unimplemented model_plan) — see
         # _apply_data_plan_to_fwi for the supported subset. Updates

@@ -221,6 +221,7 @@ def test_model_plan_no_window_returns_full():
 
 def test_model_plan_drops_outside_sources():
     pg = _make_physical(nshots=4)
+    pg.receivers_xyz_m[..., 0] += 400.0     # receivers at 400..625 m, in the window
     # Sources at x = 100, 366.6, 633.3, 900 (linspace).
     vp = np.zeros((50, 80), dtype="float32")
     plan = ModelPlan(x_window_m=(300.0, 700.0), drop_outside_sources=True)
@@ -241,6 +242,85 @@ def test_model_plan_rebases_origin():
     # First test that the rebase metadata records the new origin.
     assert geom_out is not None
     assert "model_plan_origin_m" in geom_out.meta
+
+
+def test_model_plan_refuses_receivers_outside_by_default():
+    """sweep refuses a receiver outside the model, so the default raises."""
+    pg = _make_physical(nshots=2, nrec=10)   # receivers at 0..225 m
+    vp = np.zeros((50, 100), dtype="float32")
+    plan = ModelPlan(x_window_m=(50.0, 950.0))
+    with pytest.raises(ValueError, match=r"4 receiver\(s\) in 2 of 2 kept shot\(s\) "
+                                         r"lie outside the kept model \(x 50\.\.950 m.*"
+                                         r"drop_outside_receivers=True"):
+        apply_model_plan(plan, vp, dh=(10.0, 10.0), geom=pg)
+
+
+def test_model_plan_drops_a_fixed_spread_outside():
+    """drop_outside_receivers=True cuts the same receivers from every shot,
+    names them for the obs, and rebases what is left."""
+    pg = _make_physical(nshots=3, nrec=10)   # receivers at 0..225 m, every shot
+    vp = np.zeros((50, 100), dtype="float32")
+    plan = ModelPlan(x_window_m=(50.0, 950.0), drop_outside_receivers=True)
+    _, geom_out, src_keep = apply_model_plan(plan, vp, dh=(10.0, 10.0), geom=pg)
+    keep = geom_out.meta["model_plan_receiver_keep"]
+    np.testing.assert_array_equal(keep, np.arange(2, 10))        # 50..225 m
+    assert geom_out.receivers_xyz_m.shape == (int(src_keep.sum()), 8, 2)
+    np.testing.assert_allclose(geom_out.receivers_xyz_m[0, :, 0],
+                               np.arange(2, 10) * 25.0 - 50.0)
+
+
+def test_model_plan_keeps_every_receiver_inside():
+    pg = _make_physical(nshots=2, nrec=10)
+    vp = np.zeros((50, 100), dtype="float32")
+    _, geom_out, _ = apply_model_plan(ModelPlan(z_window_m=(0.0, 200.0)), vp,
+                                      dh=(10.0, 10.0), geom=pg)
+    np.testing.assert_array_equal(geom_out.meta["model_plan_receiver_keep"], np.arange(10))
+    assert geom_out.nreceivers == 10
+
+
+def test_model_plan_refuses_to_drop_a_moving_spread():
+    """Receivers outside that differ between shots cannot leave one
+    rectangular receiver axis."""
+    pg = _make_physical(nshots=5, nrec=10)                       # shots 100..900 m
+    pg.receivers_xyz_m[..., 0] += pg.sources_xyz_m[:, None, 0]   # spread follows the shot
+    vp = np.zeros((50, 100), dtype="float32")
+    plan = ModelPlan(x_window_m=(200.0, 700.0), drop_outside_receivers=True)
+    with pytest.raises(ValueError, match="differ from shot to shot"):
+        apply_model_plan(plan, vp, dh=(10.0, 10.0), geom=pg)
+
+
+def test_model_plan_refuses_sources_outside_when_not_dropping():
+    pg = _make_physical(nshots=4)
+    pg.receivers_xyz_m[..., 0] += 400.0
+    vp = np.zeros((50, 80), dtype="float32")
+    plan = ModelPlan(x_window_m=(300.0, 700.0), drop_outside_sources=False)
+    with pytest.raises(ValueError, match=r"2 source\(s\) lie outside.*drop_outside_sources=True"):
+        apply_model_plan(plan, vp, dh=(10.0, 10.0), geom=pg)
+
+
+def test_model_plan_receivers_outside_the_model_on_an_unwindowed_axis():
+    """Without a window on an axis the model's own extent bounds it: a
+    receiver below the model is outside too (sweep refuses it)."""
+    pg = _make_physical(nshots=2, nrec=4)
+    pg.receivers_xyz_m[:, -1, 1] = 600.0                       # z beyond 0..490 m
+    vp = np.zeros((50, 100), dtype="float32")
+    with pytest.raises(ValueError, match=r"2 receiver\(s\) in 2 of 2.*z 0\.\.490 m"):
+        apply_model_plan(ModelPlan(x_window_m=(0.0, 900.0)), vp, dh=(10.0, 10.0), geom=pg)
+
+
+def test_model_plan_3d_drops_receivers_outside_the_y_window():
+    """Axis order: geometry (x, y, z) against the model's (z, y, x)."""
+    src = np.array([[50.0, 50.0, 0.0], [60.0, 60.0, 0.0]])
+    rec_one = np.array([[x, y, 10.0] for y in (10.0, 50.0, 90.0) for x in (20.0, 80.0)])
+    rec = np.broadcast_to(rec_one, (2, 6, 3)).copy()
+    pg = PhysicalGeometry(src, rec, dt=0.001, nt=100)
+    vp = np.zeros((20, 12, 14), dtype="float32")              # (nz, ny, nx), dh 10 m
+    plan = ModelPlan(y_window_m=(30.0, 70.0), drop_outside_receivers=True)
+    vp_out, geom_out, _ = apply_model_plan(plan, vp, dh=(10.0, 10.0, 10.0), geom=pg)
+    assert vp_out.shape == (20, 5, 14)
+    np.testing.assert_array_equal(geom_out.meta["model_plan_receiver_keep"], [2, 3])
+    np.testing.assert_allclose(geom_out.receivers_xyz_m[0], [[20.0, 20.0, 10.0],
+                                                             [80.0, 20.0, 10.0]])
 
 
 def test_model_plan_rejects_collapsing_window():

@@ -139,16 +139,22 @@ pg2, obs2, keep = apply_data_plan(dp, pg, obs, time_axis=1, receiver_axis=2)  # 
 print(obs2.shape, keep.shape, keep.sum(axis=1)[:3])
 
 vp = np.full((50, 100), 2000.0, np.float32)
-vp2, pg3, src_keep = apply_model_plan(ModelPlan(x_window_m=(200.0, 700.0)), vp, dh=(10.0, 10.0), geom=pg)
-print(vp2.shape, pg3.nshots)
+mp = ModelPlan(x_window_m=(200.0, 700.0), drop_outside_receivers=True)
+vp2, pg3, src_keep = apply_model_plan(mp, vp, dh=(10.0, 10.0), geom=pg)
+obs3 = obs[src_keep][:, :, pg3.meta["model_plan_receiver_keep"]]   # same shots and receivers
+print(vp2.shape, pg3.nshots, pg3.nreceivers)
 ```
 
 `apply_data_plan`'s defaults are `time_axis=-2, receiver_axis=-1`, i.e. a 3-D
 `(nshots, nt, nrec)` array; for the 4-D solver layout pass `time_axis=1,
 receiver_axis=2`. `dt_target_s` and `time_decimate` are mutually exclusive.
 The receiver mask is per shot (offset windows differ), so the caller applies it.
-`ModelPlan` drops sources outside the window (`drop_outside_sources=True`) but
-keeps receivers by default, and rebases positions to the cropped origin.
+`ModelPlan` drops sources outside the window (`drop_outside_sources=True`) and
+rebases positions to the cropped origin. A receiver outside the window raises,
+since sweep refuses it (absorbing pad included): widen the window, or pass
+`drop_outside_receivers=True` to drop it. That needs the same receivers outside in
+every kept shot; `meta["model_plan_receiver_keep"]` gives the ones kept, to slice
+the observed data with.
 
 ## Models, wavelets, prefetch
 

@@ -421,8 +421,8 @@ water:
 # model_plan:                       # crop vp to a region; drop out-of-window shots
 #   x_window_m: [0.0, 10000.0]
 #   z_window_m: [0.0, 4000.0]
-#   drop_outside_sources: true
-#   drop_outside_receivers: false
+#   drop_outside_sources: true      # false: a source outside raises
+#   drop_outside_receivers: false   # a receiver outside raises; true drops it (fixed spread)
 
 # ═══ Obs-synthesis overrides (only when generating synthetic obs) ═════════════
 # modeling_override:                # use a different wavelet/geometry for obs gen

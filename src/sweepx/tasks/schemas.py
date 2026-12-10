@@ -743,16 +743,24 @@ class DataPlanSpec(_Forbid):
 class ModelPlanSpec(_Forbid):
     """Crop the velocity model to a region of interest; drop out-of-window shots.
 
-    Maps 1:1 to :class:`sweepx.io.plan.ModelPlan`. Receivers outside the
-    window are kept by default (sweep's PML absorbs them) — set
-    ``drop_outside_receivers=True`` only if your acquisition truly stops
-    at the model edge.
+    Maps 1:1 to :class:`sweepx.io.plan.ModelPlan`. sweep refuses a source or
+    receiver outside the model, its absorbing pad included, so neither can
+    be kept outside the window. A receiver outside it raises by default:
+    widen the window to hold the spread, or set
+    ``drop_outside_receivers=True`` to drop it. Dropping keeps the receiver
+    axis the same for every shot, so it needs the same receivers outside in
+    every kept shot (a fixed spread); a spread moving with the shot raises.
+    The observed data (npy / SEG-Y) lose the same receivers. On the
+    ``obs.plan`` paths a trace whose receiver or source is outside is
+    always dropped, trace by trace, whatever these two flags say.
     """
 
     x_window_m: tuple[float, float] | None = None
     y_window_m: tuple[float, float] | None = None
     z_window_m: tuple[float, float] | None = None
+    # true drops the shots whose source is outside the window; false raises for one
     drop_outside_sources: bool = True
+    # false raises for a receiver outside the window; true drops it (a fixed spread only)
     drop_outside_receivers: bool = False
 
 

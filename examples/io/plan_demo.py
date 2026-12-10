@@ -21,8 +21,8 @@ def make_synthetic_streamer():
     """100 shots, 120 receivers each, towed streamer (offsets fixed per shot)."""
     nshots, nrec, nt = 100, 120, 800
     dt = 0.004
-    # Sources every 25 m, x from 3000 to 5475 m
-    sx = 3000.0 + np.arange(nshots) * 25.0
+    # Sources every 25 m, x from 3500 to 5975 m (the streamer stays at x > 0)
+    sx = 3500.0 + np.arange(nshots) * 25.0
     sources = np.stack([sx, np.full(nshots, 6.0)], axis=1)        # depth 6 m
     # Receivers: streamer trails 250 m behind, 25 m spacing, 120 channels
     rx_off = -250.0 - np.arange(nrec) * 25.0                       # -250 .. -3225 m
@@ -81,7 +81,10 @@ def main() -> None:
     # ----- ModelPlan demo --------------------------------------------------
     banner("5) ModelPlan: crop a vp to a region of interest")
     vp = np.linspace(1500.0, 4500.0, 401 * 2305, dtype="float32").reshape(401, 2305)
-    plan = ModelPlan(x_window_m=(5000.0, 22000.0), z_window_m=(0.0, 3500.0))
+    # sweep refuses a receiver outside the model, so the window has to hold
+    # the whole streamer of every shot it keeps: it trails up to 3225 m
+    # behind the source. Shots past x = 5000 m are dropped.
+    plan = ModelPlan(x_window_m=(250.0, 5000.0), z_window_m=(0.0, 3500.0))
     vp_out, geom_out, src_keep = apply_model_plan(
         plan, vp, dh=(12.5, 12.5), geom=pg,
     )
@@ -90,6 +93,13 @@ def main() -> None:
           f"(x ∈ [{plan.x_window_m[0]}, {plan.x_window_m[1]}] m)")
     new_origin = geom_out.meta["model_plan_origin_m"]
     print(f"  geometry rebased to origin {new_origin}")
+    # A window that cuts through the streamer is refused: the receivers
+    # outside differ from shot to shot, so they cannot be dropped either.
+    try:
+        apply_model_plan(ModelPlan(x_window_m=(2000.0, 5000.0)), vp,
+                         dh=(12.5, 12.5), geom=pg)
+    except ValueError as err:
+        print(f"  x ∈ [2000, 5000] m is refused: {str(err).split(';')[0]}")
 
     # ----- PhysicalGeometry.to_grid: snap + dedupe per stage --------------
     banner("6) to_grid: per-stage snap + dedupe at different FWI dh values")
