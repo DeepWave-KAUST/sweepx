@@ -3007,3 +3007,24 @@ html[data-sweep-d],
     align-items: flex-start;
   }
 }
+
+/* Buttons written as [text](url){ .md-button } in a page (Feedback). The site's
+   link colour would otherwise paint the primary button's label in its own
+   background colour; corners match the cards. */
+[data-sweep-d] .md-typeset .md-button {
+  border-radius: 10px;
+  margin: 0 0.5rem 0.6rem 0;
+  border-color: var(--sw-accent);
+  color: var(--sw-accent);
+}
+[data-sweep-d] .md-typeset .md-button--primary,
+[data-sweep-d] .md-typeset .md-button--primary:hover,
+[data-sweep-d] .md-typeset .md-button--primary:focus {
+  background-color: var(--sw-accent);
+  border-color: var(--sw-accent);
+  color: #fff !important;
+}
+[data-sweep-d] .md-typeset .md-button:not(.md-button--primary):hover {
+  background-color: var(--sw-accent);
+  color: #fff !important;
+}
