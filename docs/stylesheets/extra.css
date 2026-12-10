@@ -324,11 +324,23 @@
   background: rgba(127,127,127,0.10);
   border-radius: 999px;
   color: var(--md-default-fg-color);
-  height: 32px;
-  font-size: 13px;
-  padding-left: 36px;
 }
 [data-sweep-d] .md-search__icon { color: var(--sw-ink3); }
+/* Compact header search on wide screens only. Below 60em Material opens
+   search as a full-width overlay with its own metrics (taller bar, back
+   arrow), which the input and the suggestion layer already share.
+   The grey autocomplete overlay (search.suggest) is a separate element
+   stacked under the input, so it gets the same box and type metrics;
+   otherwise the typed text and the suggestion are drawn at different
+   sizes and heights and overlap. */
+@media screen and (min-width: 60em) {
+  [data-sweep-d] .md-search__input,
+  [data-sweep-d] .md-search__suggest {
+    height: 32px;
+    font-size: 13px;
+    padding-left: 36px;
+  }
+}
 
 /* ─── 4. ANNOUNCEMENT STRIP ──────────────────────────────────────────── */
 .sweep-announce {
