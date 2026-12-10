@@ -79,6 +79,7 @@ from .local_traveltime import LocalTraveltimeLoss, local_traveltime_loss
 from .max_pool_envelope import MaxPoolEnvelopeLoss, max_pool_envelope_loss
 from .nim import NIMLoss, nim_loss
 from .otmf import OTMFLoss, otmf_loss
+from .phase_derivative import PhaseDerivativeLoss, phase_derivative_loss
 from .robust import (
     CauchyLoss,
     GemanMcClureLoss,
@@ -88,11 +89,14 @@ from .robust import (
     tukey_loss,
 )
 from .sinkhorn import SinkhornLoss, sinkhorn_loss
+from .sliced_wasserstein import SlicedWassersteinLoss, sliced_wasserstein_loss
 from .ssim import MultiscaleSSIMLoss, multiscale_ssim_loss
 from .soft_dtw import SoftDTWLoss, soft_dtw_loss
 from .source_independent import (
     SourceIndependentCorrelationLoss,
+    SourceIndependentL2Loss,
     source_independent_correlation_loss,
+    source_independent_l2_loss,
 )
 from .student_t import StudentTLoss, student_t_loss
 from .tf_phase import (
@@ -152,11 +156,14 @@ __all__ = [
     "MultiscaleSSIMLoss",
     "NIMLoss",
     "OTMFLoss",
+    "PhaseDerivativeLoss",
     "PseudoHuberLoss",
     "ShapingLocalSimilarityLoss",
     "SinkhornLoss",
+    "SlicedWassersteinLoss",
     "SoftDTWLoss",
     "SourceIndependentCorrelationLoss",
+    "SourceIndependentL2Loss",
     "StudentTLoss",
     "TimeFrequencyPhaseLoss",
     "TraceNormalizedL2Loss",
@@ -202,12 +209,15 @@ __all__ = [
     "multiscale_ssim_loss",
     "nim_loss",
     "otmf_loss",
+    "phase_derivative_loss",
     "pseudo_huber_loss",
     "shaping_local_similarity_loss",
     "shin_min_log_loss",
     "sinkhorn_loss",
+    "sliced_wasserstein_loss",
     "soft_dtw_loss",
     "source_independent_correlation_loss",
+    "source_independent_l2_loss",
     "student_t_loss",
     "time_frequency_phase_loss",
     "trace_normalized_l2_loss",

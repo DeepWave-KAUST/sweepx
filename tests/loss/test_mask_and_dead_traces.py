@@ -48,6 +48,10 @@ RECEIVER_POOLING = {"MaxPoolEnvelopeLoss"}
 # muted trace is a zero sample of that signal, so the masked value is not the
 # value on the remaining traces.
 RECEIVER_AXIS = {"FrequencyHVLoss"}
+# Losses that stack the traces of a gather (Chen & Peter 2018, linear Radon
+# transform): a muted trace adds zero to every stack, which is not the stack
+# of the remaining traces at their offsets.
+RECEIVER_STACK = {"SlicedWassersteinLoss"}
 
 
 def _ricker(t0: float, f: float = 12.0) -> torch.Tensor:
@@ -92,6 +96,14 @@ def _make(name: str, **kw):
         kw.setdefault("n_path", 10)   # no default number of path steps
     if name == "WeightedCorrelationLoss":
         kw.setdefault("t0", 0.05)     # no default width
+    if name == "SourceIndependentL2Loss":
+        kw.setdefault("ref_trace", 0)  # no default reference trace
+    if name == "PhaseDerivativeLoss":
+        kw.setdefault("freqs", (5.0, 12.0))   # no default frequencies
+        kw.setdefault("damping", (0.0, 20.0))  # or damping factors
+    if name == "SlicedWassersteinLoss":
+        kw.setdefault("offsets", (0.0, 25.0, 50.0, 75.0))   # no default geometry
+        kw.setdefault("slopes", (-4e-4, 0.0, 4e-4))
     return cls(**kw)
 
 
@@ -115,7 +127,7 @@ def test_masked_traces_do_not_contribute(name, data):
     syn, obs = data
     m = torch.ones_like(obs)
     m[:, :, 2:] = 0
-    if name not in WHOLE_GATHER_ITERATIVE | RECEIVER_POOLING | RECEIVER_AXIS:
+    if name not in WHOLE_GATHER_ITERATIVE | RECEIVER_POOLING | RECEIVER_AXIS | RECEIVER_STACK:
         masked = _make(name, mask=m, reduction="sum")(syn, obs)
         subset = _make(name, reduction="sum")(syn[:, :, :2], obs[:, :, :2])
         assert float(masked) == pytest.approx(float(subset), rel=1e-9, abs=1e-12)

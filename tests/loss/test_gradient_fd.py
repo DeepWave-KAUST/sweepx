@@ -87,6 +87,12 @@ def _make(name: str):
         kw["q"] = 2                  # the default q = 10 needs more than 10 receivers
     if name == "WeightedCorrelationLoss":
         kw["t0"] = 0.05              # no default width
+    if name == "SourceIndependentL2Loss":
+        kw["ref_trace"] = 0          # no default reference trace
+    if name == "PhaseDerivativeLoss":
+        kw.update(freqs=(5.0, 12.0), damping=(0.0, 20.0))   # no defaults
+    if name == "SlicedWassersteinLoss":
+        kw.update(offsets=(0.0, 25.0, 50.0), slopes=(-4e-4, 0.0, 4e-4))   # no defaults
     if "max_iter" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000
@@ -129,6 +135,10 @@ OPTIONS = [
     ("MaxPoolEnvelopeLoss", {"q": 2, "patch": (8, 1), "reduction": "sum"}),
     ("MaxPoolEnvelopeLoss", {"q": 4, "kernel": (2, 1), "normalize": False}),
     ("WeightedCorrelationLoss", {"t0": 0.02, "weight": "gaussian"}),
+    ("SourceIndependentL2Loss", {"ref_trace": "mean"}),
+    ("PhaseDerivativeLoss", {"freqs": 3.0, "damping": 60.0}),
+    ("SlicedWassersteinLoss", {"offsets": (0.0, 25.0, 50.0), "slopes": (-1e-3, 3e-4),
+                               "c": 8.0, "n_quantiles": 64}),
 ]
 
 

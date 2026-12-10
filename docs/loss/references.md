@@ -61,6 +61,11 @@ author.
 
 ## B. Correlation / amplitude-normalised
 
+* Choi, Y. & Alkhalifah, T. (2011). *Source-independent time-domain
+  waveform inversion using convolved wavefields: Application to the
+  encoded multisource waveform inversion.* **Geophysics** 76 (5),
+  R125-R134.  doi:[10.1190/geo2010-0210.1](https://doi.org/10.1190/geo2010-0210.1)
+  (`SourceIndependentL2Loss`, eqs. 3-5, 13 and 14)
 * Choi, Y. & Alkhalifah, T. (2012). *Application of multi-source waveform
   inversion to marine streamer data using the global correlation norm.*
   **Geophysical Prospecting** 60 (4), 748-758.
@@ -110,6 +115,10 @@ author.
 
 ## D. Frequency / Laplace domain
 
+* Choi, Y. & Alkhalifah, T. (2013). *Frequency-domain waveform inversion
+  using the phase derivative.* **Geophys. J. Int.** 195 (3), 1904-1916.
+  doi:[10.1093/gji/ggt351](https://doi.org/10.1093/gji/ggt351)
+  (`PhaseDerivativeLoss`, eqs. 1, 2, 9, 12 and 13)
 * Pratt, R. G., Shin, C. & Hicks, G. J. (1998). *Gauss-Newton and full
   Newton methods in frequency-space seismic waveform inversion.*
   Geophys. J. Int. 133 (2), 341-362.
@@ -202,6 +211,11 @@ author.
 
 ## H. Optimal transport
 
+* Chen, F. & Peter, D. (2018). *Constructing misfit function for full
+  waveform inversion based on sliced Wasserstein distance.* 80th EAGE
+  Conference and Exhibition.
+  doi:[10.3997/2214-4609.201801030](https://doi.org/10.3997/2214-4609.201801030)
+  (`SlicedWassersteinLoss`, eqs. 1-3)
 * Cuturi, M. (2013). *Sinkhorn distances: lightspeed computation of
   optimal transport.*  NeurIPS 26.
   *(arXiv:[1306.0895](https://arxiv.org/abs/1306.0895))*

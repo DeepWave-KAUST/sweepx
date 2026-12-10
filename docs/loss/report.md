@@ -17,17 +17,17 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 | Family | Misfits implemented |
 |--------|--------------------|
 | **A.** Data-domain Lp / robust M-estimators | L2, L1, Huber, pseudo-Huber, hybrid L1/L2, Cauchy, Tukey, Geman-McClure, Student-t |
-| **B.** Correlation / amplitude-normalised   | trace-normalised L2, global correlation (NCC), source-independent correlation of convolved wavefields (Song) |
+| **B.** Correlation / amplitude-normalised   | trace-normalised L2, global correlation (NCC), source-independent L2 (Choi-Alkhalifah) and correlation (Song) of convolved wavefields |
 | **C.** Travel-time / picking                | cross-correlation travel-time, weighted norm of the correlation (van Leeuwen-Mulder) |
 | **D.** Envelope & phase                     | envelope (p=1,2 / log / squared), instantaneous-phase, **exponentiated phase**, envelope+phase combined, **time-frequency phase/envelope**, max-pooling envelope with shot patching (Mu) |
-| **E.** Frequency / Laplace domain           | freq-L2 (Pratt; frequency-weighted ω-FWI), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
+| **E.** Frequency / Laplace domain           | freq-L2 (Pratt; frequency-weighted ω-FWI), phase-only, amplitude-only, Shin-Min log, Laplace L2, phase derivative of damped data (Choi-Alkhalifah) |
 | **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch; MSWI of Symes), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
-| **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier), HV metric in time and frequency (Han-Slepčev-Yang; Neumann-Yang; Zeng et al.) |
+| **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier), HV metric in time and frequency (Han-Slepčev-Yang; Neumann-Yang; Zeng et al.), sliced Wasserstein of linear Radon transforms (Chen-Peter) |
 | **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022; sharp soft-DTW and sharp divergence of Blondel et al. 2021), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
 | **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **50 PyTorch loss classes** implementing **≈ 61 named misfits**
+A total of **53 PyTorch loss classes** implementing **≈ 64 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -206,6 +206,25 @@ $$
   new practical and effective source-independent full-waveform inversion
   with a velocity-distribution supported deep image prior: Applications
   to two real datasets.* arXiv:[2503.00658](https://arxiv.org/abs/2503.00658)
+
+### B.4 Source-independent L2 — `SourceIndependentL2Loss`
+
+The same convolved traces compared by the least-squares norm of their
+difference; the reference is one trace or the average of the traces of the
+gather:
+
+$$
+E = \sum_{i,j}\tfrac12\bigl\|u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\bigr\|^2 .
+$$
+
+Its gradient with respect to $u_{i,j}$ is the first correlated residual
+$d_{i,k}\otimes(u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$, plus the sum of the
+second correlated residuals at the reference receiver.
+
+* Choi, Y. & Alkhalifah, T. (2011). *Source-independent time-domain
+  waveform inversion using convolved wavefields: Application to the
+  encoded multisource waveform inversion.* **Geophysics** 76 (5),
+  R125-R134.  doi:[10.1190/geo2010-0210.1](https://doi.org/10.1190/geo2010-0210.1)
 
 ---
 
@@ -445,6 +464,24 @@ $$
 * Shin, C. & Cha, Y. H. (2009). *Waveform inversion in the
   Laplace-Fourier domain.* **Geophys. J. Int.** 177 (3), 1067-1079.
   doi:[10.1111/j.1365-246X.2009.04102.x](https://doi.org/10.1111/j.1365-246X.2009.04102.x)
+
+### E.6 Phase derivative of damped data — `PhaseDerivativeLoss`
+
+Each trace is damped by $e^{-\alpha t}$ and the derivative of the phase of
+its spectrum with respect to angular frequency is compared:
+
+$$
+\mathrm{DPAF}(\omega) = \mathrm{Re}\,\frac{\int t\,u(t)e^{(-\alpha + i\omega)t}dt}
+{\int u(t)e^{(-\alpha + i\omega)t}dt},\qquad
+\mathcal J = \tfrac12\sum_{\omega,\alpha}\sum_{\mathrm{trace}}
+\bigl[\mathrm{DPAF}_\mathrm{s} - \mathrm{DPAF}_\mathrm{o}\bigr]^2 .
+$$
+
+With a strong damping the DPAF is the first-arrival time and does not wrap.
+
+* Choi, Y. & Alkhalifah, T. (2013). *Frequency-domain waveform inversion
+  using the phase derivative.* **Geophys. J. Int.** 195 (3), 1904-1916.
+  doi:[10.1093/gji/ggt351](https://doi.org/10.1093/gji/ggt351)
 
 ---
 
@@ -758,6 +795,22 @@ only close to the derivative of the returned value.
   full-waveform inversion via HV-geometry.* **IEEE Trans. Comput.
   Imaging** 11, 1271-1282.
   doi:[10.1109/TCI.2025.3608969](https://doi.org/10.1109/TCI.2025.3608969)
+
+### H.8 Sliced Wasserstein — `SlicedWassersteinLoss`
+
+Each gather is slant-stacked, $Rd(p, \tau) = \sum_r d(x_r, \tau + p x_r)$, each
+slope is made a density $\alpha = e^{cRd}/\int e^{cRd}d\tau$, and the
+densities are compared slope by slope with the 1-D quadratic Wasserstein
+distance:
+
+$$
+\mathcal J = \sum_p \tfrac12 W_2^2\bigl(\alpha(p, \cdot), \alpha_0(p, \cdot)\bigr).
+$$
+
+* Chen, F. & Peter, D. (2018). *Constructing misfit function for full
+  waveform inversion based on sliced Wasserstein distance.* 80th EAGE
+  Conference and Exhibition.
+  doi:[10.3997/2214-4609.201801030](https://doi.org/10.3997/2214-4609.201801030)
 
 ---
 

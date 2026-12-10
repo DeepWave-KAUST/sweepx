@@ -1,56 +1,97 @@
-# Source-independent correlation of convolved wavefields
+# Source-independent misfits of convolved wavefields
 
-`SourceIndependentCorrelationLoss` convolves each predicted trace with a
-reference trace of the observed shot gather, and each observed trace with
-the same reference trace of the predicted gather.  Both products contain
-the two source wavelets once, so a wrong wavelet in the modelling cancels.
-The products are compared with the global correlation norm (Song et al.
-2025).
+Both losses convolve each predicted trace with a reference trace of the
+observed shot gather, and each observed trace with the same reference trace
+of the predicted gather.  Both products contain the two source wavelets
+once, so a wrong wavelet in the modelling cancels.
+`SourceIndependentL2Loss` compares the products by the least-squares norm of
+their difference (Choi & Alkhalifah 2011), `SourceIndependentCorrelationLoss`
+by the global correlation norm (Song et al. 2025).
 
 ## Definition
 
 | Quantity | Formula | Paper |
 |---|---|---|
-| Convolved predicted trace | $u_s(x_r, t, v) * d_s(x_k, t)$ | Song et al. 2025, eq. 4 |
-| Convolved observed trace | $d_s(x_r, t) * u_s(x_k, t, v)$ | eq. 4 |
-| Misfit | $J_\mathrm{new}(v) = \displaystyle\sum_s\sum_r \int -\frac{u_s(x_r) * d_s(x_k)}{\lVert u_s(x_r) * d_s(x_k)\rVert_2}\cdot\frac{d_s(x_r) * u_s(x_k)}{\lVert d_s(x_r) * u_s(x_k)\rVert_2}\,\mathrm dt$ | eq. 4 |
+| Convolved traces | $u_{i,j} * d_{i,k} = g^u_{i,j} * g^d_{i,k} * s^u * s^d$, $\ d_{i,j} * u_{i,k} = g^d_{i,j} * g^u_{i,k} * s^u * s^d$ | Choi & Alkhalifah 2011, eq. 4 |
+| L2 misfit | $E = \displaystyle\sum_i\sum_j \tfrac12\lVert u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\rVert^2$ | Choi & Alkhalifah 2011, eqs. 3 and 5 |
+| First correlated residual | $r'_{i,j} = d_{i,k} \otimes (u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$ | eq. 13 |
+| Second correlated residual | $r''_{i,j} = -d_{i,j} \otimes (u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$, back-propagated at the reference receiver | eq. 14 |
+| Correlation misfit | $J_\mathrm{new}(v) = \displaystyle\sum_s\sum_r \int -\frac{u_s(x_r) * d_s(x_k)}{\lVert u_s(x_r) * d_s(x_k)\rVert_2}\cdot\frac{d_s(x_r) * u_s(x_k)}{\lVert d_s(x_r) * u_s(x_k)\rVert_2}\,\mathrm dt$ | Song et al. 2025, eq. 4 |
 
-$*$ is convolution in time, $\cdot$ the zero-lag correlation and $x_k$ the
-reference receiver.  If $u = G_u * w_u$ and $d = G_d * w_d$, both products
-are $G * G * w_u * w_d$ at the true model, so each term is $-1$ whatever
-the two wavelets are.
+$*$ is convolution and $\otimes$ correlation in time, $\cdot$ the zero-lag
+correlation, $i$ (or $s$) the shot, $j$ (or $r$) the receiver and $k$ the
+reference receiver.  At the true model both products are
+$G * G * s^u * s^d$ whatever the two wavelets are, so $E = 0$ and each term
+of $J_\mathrm{new}$ is $-1$.
 
 ## Options
 
-| Argument | Meaning |
-|---|---|
-| `ref_trace` | receiver index $k$ of the reference trace: one integer for all shots, or one index per shot (required) |
-| `offset_one` | `True`: return $1 -$ the correlation per trace, zero for a perfect match; same gradient |
-| `eps` | norm of a convolved trace below which the trace counts as dead |
+| Argument | Loss | Meaning |
+|---|---|---|
+| `ref_trace` | both | receiver index $k$ of the reference trace: one integer for all shots or one index per shot (required); `SourceIndependentL2Loss` also takes `"mean"`, the average of the traces of each gather |
+| `offset_one` | correlation | `True`: return $1 -$ the correlation per trace, zero for a perfect match; same gradient |
+| `eps` | correlation | norm of a convolved trace below which the trace counts as dead |
 
-## Differences from the paper
+## Differences from the papers
 
 * The convolution is the full linear convolution ($2n_t - 1$ samples),
-  computed with zero-padded FFTs.  The paper does not state the length.
-* `reduction="mean"` averages over the traces; the paper sums.
-* The paper takes a near-offset trace as reference.  The reference trace
-  itself ($r = k$) gives the correlation 1 for any model and contributes no
-  gradient.
-* Traces whose convolved norm does not exceed `eps` are treated as dead
-  (zero correlation, no gradient).
+  computed with zero-padded FFTs.  The papers do not state the length.
+* `reduction="mean"` averages over the traces; the papers sum.
+* Both papers prefer a near-offset reference trace.  For the reference
+  trace itself ($j = k$) both products are equal: it adds nothing to $E$ and
+  gives the correlation 1 in $J_\mathrm{new}$.
+* `ref_trace="mean"` takes the sum of the traces of the gather divided by
+  their number (Choi & Alkhalifah 2011, p. R131); with a mask, over the
+  traces that are not masked everywhere.
+* $E$ is the plain sum over the samples of the discrete convolutions,
+  without factors of the sampling interval.
+* The gradient of `SourceIndependentL2Loss` is that of the returned value,
+  from automatic differentiation.  For a single reference trace it is
+  $r'_{i,j}$ at every receiver plus, at the reference receiver, the sum of
+  $r''_{i,j}$ over the receivers, as the paper back-propagates them.  With
+  the average trace the paper back-propagates only $r'$ "for convenience";
+  here the derivative through the average is kept.
+* Traces whose convolved norm does not exceed `eps` are treated as dead in
+  the correlation (zero correlation, no gradient).
 * The mask is applied as a mute to both data sets before the convolution.
   Traces that are masked everywhere, and all traces of a shot whose
   reference trace is masked everywhere, are left out.
 
-## Cost and limits
+## Properties and limits
 
-* Two FFT convolutions of length $2n_t - 1$ per trace, less than one wave
-  simulation.
-* The misfit cancels the wavelet but not amplitude information: like the
-  global correlation norm, it ignores the amplitude of each trace.
+* A delay or a scale common to all traces of a shot looks like a change of
+  the wavelet and is not seen by either misfit.
+* Eq. 4 cancels the wavelets for records of infinite length.  For records of
+  $n_t$ samples the two products agree at the lags below $n_t$ and differ at
+  the later lags.  In the Choi & Alkhalifah (2011) example below, $E$ for
+  the true model with the wrong wavelet is 1 % of $E$ for the starting model,
+  and all of it lies at lags beyond the record.
+* The modelled reference trace acts as a low-pass filter on the observed
+  data: the first correlated residual has the band of the modelling wavelet
+  (Choi & Alkhalifah 2011).
+* The correlation misfit ignores the amplitude of each trace, like the
+  global correlation norm.
 * Noise in the reference trace enters every trace of the shot.
+* Cost: two FFT convolutions of length $2n_t - 1$ per trace.  The value and
+  gradient of `SourceIndependentL2Loss` for 851 traces of 4000 samples take
+  65 ms on 8 CPU threads, against 4 ms for the L2 misfit and about 4 s for
+  one simulation of that gather.
 
 ## Figures of the papers
+
+[Correlated residuals of convolved wavefields](../examples/source_independent_choi2011.ipynb)
+reproduces Figures 2 and 3 of Choi & Alkhalifah (2011): the first correlated
+residual for data modelled with a wrong wavelet in a linear starting model,
+next to the conventional residual for the right wavelet.  The panels show
+the same events as the paper's, and the correlated residual has the band of
+the 4 Hz modelling wavelet (below 1 % of its peak above 3.5 Hz).  One
+difference: the conventional residual trace at 6 km is dominated by the
+first arrival and its spectrum peaks at 1.8 Hz, where the paper's peaks at
+3.5 Hz.  The inversions (Figures 4–11) are not reproduced.
+
+![Observed and modelled data, first correlated residual and conventional residual](../examples/figures/source_independent_choi2011_residuals.png)
+
+![Wavelets and residual traces at 6 km with their spectra](../examples/figures/source_independent_choi2011_traces.png)
 
 No figure of Song et al. (2025) is reproduced: its figures show inversions
 with a deep image prior on synthetic and field data.  [Source-independent correlation with a wrong wavelet](../examples/source_independent_song2025.ipynb)
@@ -63,22 +104,30 @@ the L2 and global correlation misfits do not.
 ## API
 
 ```python
-from sweepx.loss import SourceIndependentCorrelationLoss
+from sweepx.loss import SourceIndependentCorrelationLoss, SourceIndependentL2Loss
+SourceIndependentL2Loss(ref_trace=0)(syn, obs)
+SourceIndependentL2Loss(ref_trace="mean")(syn, obs)
 SourceIndependentCorrelationLoss(ref_trace=0)(syn, obs)
 SourceIndependentCorrelationLoss(ref_trace=[3, 5, 7], offset_one=True)(syn, obs)
 ```
 
 ## Tests
 
-`tests/loss/test_paper_eqs_si_mpbae.py` checks eq. 4 against `np.convolve`,
-that each term is $-1$ at the true model with a different wavelet, the
-checks on the reference trace and that a masked reference trace drops its
-shot.  `tests/loss/test_gradient_fd.py` checks the gradient against finite
-differences, and `tests/loss/test_mask_and_dead_traces.py` checks masks
-and dead traces.
+`tests/loss/test_paper_eqs_si_mpbae.py` checks eqs. 3 and 5 of Choi &
+Alkhalifah and eq. 4 of Song et al. against `np.convolve`, that both misfits
+are blind to the wavelet while a moved trace is seen, that the gradient of
+$E$ is the correlated residuals of eqs. 13 and 14, the checks on the
+reference trace, that the average reference uses the live traces and that a
+masked reference trace drops its shot.  `tests/loss/test_gradient_fd.py`
+checks the gradients against finite differences, and
+`tests/loss/test_mask_and_dead_traces.py` checks masks and dead traces.
 
 ## References
 
+* Choi, Y. & Alkhalifah, T. (2011). *Source-independent time-domain waveform
+  inversion using convolved wavefields: Application to the encoded
+  multisource waveform inversion.* **Geophysics** 76 (5), R125-R134.
+  doi:[10.1190/geo2010-0210.1](https://doi.org/10.1190/geo2010-0210.1)
 * Song, C., Alkhalifah, T., Waheed, U. B., Wang, S. & Liu, C. (2025). *A
   new practical and effective source-independent full-waveform inversion
   with a velocity-distribution supported deep image prior: Applications to
