@@ -479,8 +479,8 @@ Crop the velocity model to a region of interest; drop out-of-window shots.
 | `x_window_m` | tuple[float, float] \| null | `null` |  |
 | `y_window_m` | tuple[float, float] \| null | `null` |  |
 | `z_window_m` | tuple[float, float] \| null | `null` |  |
-| `drop_outside_sources` | bool | `true` |  |
-| `drop_outside_receivers` | bool | `false` |  |
+| `drop_outside_sources` | bool | `true` | true drops the shots whose source is outside the window; false raises for one |
+| `drop_outside_receivers` | bool | `false` | false raises for a receiver outside the window; true drops it (a fixed spread only) |
 
 ## ModelingOverride
 

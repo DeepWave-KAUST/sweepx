@@ -479,8 +479,10 @@ def test_conventional_model_plan_crops_the_water(tmp_path, monkeypatch):
     mask[:5, :20] = True
     mask[:3, 20:] = True
     np.save(tmp_path / "w.npy", mask)
+    # the line's receivers run past both ends of the window: dropped
     spec = _conv_spec(tmp_path, model_plan={"x_window_m": [100.0, 400.0],
-                                            "drop_outside_sources": True},
+                                            "drop_outside_sources": True,
+                                            "drop_outside_receivers": True},
                       epochs=1)                        # seen[0] is what is checked
     spec["water"] = {"mask": str(tmp_path / "w.npy")}
     res = TaskRunner().run(load_task(_write(spec, tmp_path / "crop.yaml")))

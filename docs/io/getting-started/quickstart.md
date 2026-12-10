@@ -62,6 +62,11 @@ vp, geom_m, shot_mask = apply_model_plan(ModelPlan(x_window_m=(5000.0, 22000.0))
                                          vp, dh=(12.5, 12.5), geom=geom_m)
 ```
 
+A receiver outside the window raises, since sweep refuses it: the window has to hold the
+whole spread of every shot it keeps. For a fixed spread, `drop_outside_receivers=True`
+drops the receivers outside instead; `geom_m.meta["model_plan_receiver_keep"]` gives the
+ones kept, to slice `obs` with.
+
 `PhysicalGeometry.to_grid(dh)` then snaps the positions onto the grid of an FWI stage,
 dropping receivers that land on the same cell.
 
