@@ -1,0 +1,65 @@
+{# ─────────────────────────────────────────────────────────────────
+   overrides/zh.html
+   The Chinese landing page (docs/zh/index.md, served at /zh/). Same hero,
+   animation and layout as the English home page (home.html), with the hero
+   text and step labels in Chinese and no spotlight tiles: the page body is
+   only the markdown. The rest of the docs stay English.
+   ───────────────────────────────────────────────────────────────── #}
+{% extends "home.html" %}
+
+{% block sweep_hero %}
+  <div class="sweep-hero sweep-hero--zh md-typeset">
+
+    <div class="sweep-hero__eyebrow">
+      <span class="sweep-hero__cap" style="color:#BCC83C;">S</span>eismic
+      <span class="sweep-hero__cap" style="color:#1AA690;">W</span>ave
+      <span class="sweep-hero__cap" style="color:#22B889;">E</span>quation
+      <span class="sweep-hero__cap" style="color:#ED8B2E;">E</span>xploration
+      <span class="sweep-hero__cap" style="color:#F0A830;">P</span>latform
+      <span class="sweep-hero__cap" style="color:#A855F7;">X</span>
+    </div>
+
+    <h1 class="sweep-hero__title">
+      开源的可微分<br>
+      <span class="sweep-hero__gradient">正演与反演工具包</span>
+    </h1>
+
+    <p class="sweep-hero__lede">
+      用于地震波动方程正演、偏移（RTM、LSRTM）和全波形反演（FWI），基于
+      PyTorch 和 JAX。对正演结果调用 <code>.backward()</code> 即得到模型梯度。
+    </p>
+
+    <div class="sweep-hero__ctas">
+      <a class="sweep-cta sweep-cta--fill" href="#install">
+        快速上手
+      </a>
+      <span class="sweep-hero__install">
+        <code>$ pip install sweepx</code>
+        <button class="sweep-hero__copy" aria-label="复制安装命令"
+                onclick="navigator.clipboard?.writeText('pip install sweepx');this.classList.add('is-copied');setTimeout(()=>this.classList.remove('is-copied'),1500);">
+          <span class="sweep-hero__copy-icon">⎘</span>
+          <span class="sweep-hero__copy-icon sweep-hero__copy-icon--done">✓</span>
+        </button>
+      </span>
+    </div>
+
+    <div class="sweep-hero__meta">
+      Python 3.10+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; JAX &nbsp;·&nbsp; CUDA 12/13
+    </div>
+  </div>
+{% endblock %}
+
+{% block sweep_hero_steps %}
+        <li data-start="0"><span>01</span> 正演 <i>u(x, t)</i></li>
+        <li data-start="3.6"><span>02</span> 残差 <i>d &minus; d<sub>obs</sub></i></li>
+        <li data-start="4.7"><span>03</span> 伴随 <i>&lambda;(x, t)</i></li>
+        <li data-start="8.5"><span>04</span> 梯度 <i>&part;L/&part;v</i></li>
+{% endblock %}
+
+{% block container %}
+  <div class="md-content" data-md-component="content">
+    <article class="md-content__inner md-typeset sweep-home-body sweep-zh-body">
+      {{ page.content }}
+    </article>
+  </div>
+{% endblock %}

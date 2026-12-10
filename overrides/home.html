@@ -2,12 +2,16 @@
    overrides/home.html
    Use ONLY when a page declares `template: home.html` in frontmatter.
    Renders the SWEEP marketing hero above the page's normal markdown body.
+   overrides/zh.html (the Chinese landing page, docs/zh/index.md) extends this
+   and replaces the `sweep_hero` and `sweep_hero_steps` blocks (not `hero`: Material's base.html
+   already has a block of that name) and the spotlight tiles.
    ───────────────────────────────────────────────────────────────── #}
 {% extends "main.html" %}
 
 {% block tabs %}
   {{ super() }}
 
+  {% block sweep_hero -%}
   <div class="sweep-hero md-typeset">
 
     {# SWEEP acronym lockup — capitals colored by chirp gradient. #}
@@ -49,6 +53,7 @@
       Python 3.10+ &nbsp;·&nbsp; PyTorch &nbsp;·&nbsp; JAX &nbsp;·&nbsp; CUDA 12/13
     </div>
   </div>
+  {%- endblock %}
 
   {# Wide animated panel below the hero CTAs: one shot's forward wavefield,
      residual, adjoint wavefield and gradient, simulated with sweep
@@ -59,10 +64,12 @@
   <div class="sweep-hero-panel">
     <div class="sweep-hero-panel__card">
       <ol class="sweep-hero-steps">
+        {% block sweep_hero_steps -%}
         <li data-start="0"><span>01</span> forward <i>u(x, t)</i></li>
         <li data-start="3.6"><span>02</span> residual <i>d &minus; d<sub>obs</sub></i></li>
         <li data-start="4.7"><span>03</span> adjoint <i>&lambda;(x, t)</i></li>
         <li data-start="8.5"><span>04</span> gradient <i>&part;L/&part;v</i></li>
+        {%- endblock %}
       </ol>
       <video autoplay muted loop playsinline preload="auto" width="1840" height="530"
              poster="{{ 'figures/landing/hero_loop_poster.jpg' | url }}"
