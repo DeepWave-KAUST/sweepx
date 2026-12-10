@@ -155,8 +155,8 @@ def test_si_correlation_is_eq4(ref):
     for s in range(ns):
         k = ks[s]
         for r in range(nr):
-            a = np.convolve(u[s, :, r, 0], d[s, :, k, 0])          # u(x_r) * d(x_k)
-            b = np.convolve(d[s, :, r, 0], u[s, :, k, 0])          # d(x_r) * u(x_k)
+            a = np.convolve(u[s, :, r, 0], d[s, :, k, 0])[:nt]     # u(x_r) * d(x_k)
+            b = np.convolve(d[s, :, r, 0], u[s, :, k, 0])[:nt]     # d(x_r) * u(x_k)
             vals.append(-np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
     val = SourceIndependentCorrelationLoss(ref_trace=ref, reduction="sum")(torch.tensor(u), torch.tensor(d))
     assert float(val) == pytest.approx(sum(vals), rel=1e-12)
@@ -179,6 +179,29 @@ def test_si_correlation_does_not_depend_on_the_wavelet():
     obs, syn = conv(w_true), conv(w_wrong)
     loss = SourceIndependentCorrelationLoss(ref_trace=0, reduction="none")
     vals = loss(torch.tensor(syn), torch.tensor(obs))
+    np.testing.assert_allclose(vals.numpy(), -1.0, atol=1e-12)
+
+
+def test_si_correlation_wavelet_cancels_for_events_cut_by_the_record_end():
+    """Events at the end of the record are cut differently by the two
+    wavelets; the products still agree at the lags of the record."""
+    rng = np.random.default_rng(8)
+    nt, nr = 80, 4
+    green = np.zeros((nt, nr))
+    for r in range(nr):
+        green[60 + 4 * r, r] = 1.0 + rng.random()
+        green[20 + 3 * r, r] = -0.5
+    t = np.arange(30) * 4e-3
+    w_true = (1 - 2 * (math.pi * 15 * (t - 0.05)) ** 2) * np.exp(-(math.pi * 15 * (t - 0.05)) ** 2)
+    w_wrong = 2.0 * np.gradient(np.exp(-0.5 * ((t - 0.06) / 0.012) ** 2))
+    conv = lambda w: np.stack([np.convolve(green[:, r], w)[:nt] for r in range(nr)], -1)
+    obs, syn = conv(w_true), conv(w_wrong)
+    # Over all 2 nt - 1 lags the last trace would correlate clearly below 1.
+    a = np.convolve(syn[:, 3], obs[:, 0])
+    b = np.convolve(obs[:, 3], syn[:, 0])
+    assert np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)) < 0.99
+    vals = SourceIndependentCorrelationLoss(ref_trace=0, reduction="none")(
+        torch.tensor(syn), torch.tensor(obs))
     np.testing.assert_allclose(vals.numpy(), -1.0, atol=1e-12)
 
 

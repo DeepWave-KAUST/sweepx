@@ -202,6 +202,10 @@ $$
 \frac{d(x_r) * u(x_k)}{\|d(x_r) * u(x_k)\|}\Bigr\rangle .
 $$
 
+The products and their norms are taken at the lags $0, \dots, n_t - 1$ of
+the record, where the products of two cut records are equal at the true
+model for any wavelet.
+
 * Song, C., Alkhalifah, T., Waheed, U. B., Wang, S. & Liu, C. (2025). *A
   new practical and effective source-independent full-waveform inversion
   with a velocity-distribution supported deep image prior: Applications
@@ -217,8 +221,7 @@ $$
 E = \sum_{i,j}\tfrac12\bigl\|u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\bigr\|^2 .
 $$
 
-The norm runs over the lags $0, \dots, n_t - 1$ of the record, where the
-products of two cut records are equal at the true model for any wavelet.
+The norm runs over the lags $0, \dots, n_t - 1$ of the record, as in B.3.
 Its gradient with respect to $u_{i,j}$ is the first correlated residual
 $d_{i,k}\otimes(u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k})$, plus the sum of the
 second correlated residuals at the reference receiver.

@@ -22,10 +22,9 @@ products:
 
       E = \\sum_i\\sum_j \\frac12
           \\bigl\\lVert u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}\\bigr\\rVert^2
-      \\quad\\text{(Choi \\& Alkhalifah 2011, eqs. 3 and 5)},
+      \\quad\\text{(Choi \\& Alkhalifah 2011, eqs. 3 and 5)};
 
-  over the lags :math:`0, \\dots, n_t - 1` of the record; the reference is one
-  trace or the average of the traces of the gather.
+  the reference is one trace or the average of the traces of the gather.
 * :class:`SourceIndependentCorrelationLoss`, the global correlation norm of
   Song et al. (2025),
 
@@ -41,6 +40,9 @@ products:
 
   where :math:`\\cdot` is the zero-lag correlation.
 
+Both sums over time run over the lags :math:`0, \\dots, n_t - 1` of the
+record.
+
 :math:`*` is convolution in time, :math:`i` (or :math:`s`) the shot,
 :math:`j` (or :math:`r`) the receiver and :math:`k` the reference receiver.
 
@@ -49,12 +51,12 @@ Differences from the papers
 * The papers do not state the length of the convolutions.  Eq. 4 holds for
   records of infinite length.  For causal records cut at ``nt`` samples the
   two products are equal at the lags ``0 .. nt - 1`` and differ at the
-  later lags, where the cut has removed part of each record.
-  :class:`SourceIndependentL2Loss` therefore sums eq. 3 over the lags
-  ``0 .. nt - 1`` only, so the misfit of the true model is zero for any
-  wavelet.  :class:`SourceIndependentCorrelationLoss` keeps the full linear
-  convolution (``2 nt - 1`` samples).  Both are computed with zero-padded
-  FFTs.
+  later lags, where the cut has removed part of each record.  Both losses
+  therefore use the lags ``0 .. nt - 1`` only (the products and their norms
+  in eq. 4 of Song et al.), so at the true model :math:`E = 0` and every
+  correlation is 1 for any wavelet.  The convolutions are computed with
+  FFTs zero-padded to at least ``2 nt - 1`` samples, so the lags kept are
+  those of the linear convolution.
 * ``reduction="mean"`` averages over the traces; the papers sum.
 * The reference trace :math:`k` is one receiver index for all shots or one
   index per shot; both papers prefer a near-offset trace.  For the
@@ -170,14 +172,16 @@ class SourceIndependentCorrelationLoss(BaseFWILoss):
         k = _reference_index(self.ref_trace, ns, nr, syn_c.device)
         shots = torch.arange(ns, device=syn_c.device)
 
-        # Spectra along time, padded for the full linear convolution.
+        # Spectra along time, padded for the linear convolution; the lags of
+        # the record are kept, where the products of the cut records are
+        # equal at the true model.
         m = _fft_len(2 * nt - 1)
         U = torch.fft.rfft(syn_c, n=m, dim=1)                 # (ns, nf, nr, nc)
         D = torch.fft.rfft(obs_c, n=m, dim=1)
         U_k = U[shots, :, k].unsqueeze(2)                      # (ns, nf, 1, nc)
         D_k = D[shots, :, k].unsqueeze(2)
-        a = torch.fft.irfft(U * D_k, n=m, dim=1)[:, : 2 * nt - 1]   # u_r * d_k
-        b = torch.fft.irfft(D * U_k, n=m, dim=1)[:, : 2 * nt - 1]   # d_r * u_k
+        a = torch.fft.irfft(U * D_k, n=m, dim=1)[:, :nt]       # u_r * d_k
+        b = torch.fft.irfft(D * U_k, n=m, dim=1)[:, :nt]       # d_r * u_k
 
         a = l2_normalize(a, dim=1, eps=self.eps)
         b = l2_normalize(b, dim=1, eps=self.eps)
@@ -258,8 +262,7 @@ class SourceIndependentL2Loss(BaseFWILoss):
             if keep is not None:
                 keep = keep & keep[shots, k].unsqueeze(1)
         # eq. 3: u_{i,j} * d_{i,k} - d_{i,j} * u_{i,k}, at the lags of the
-        # record, where the products of the cut records are equal at the
-        # true model (eq. 4).
+        # record (see SourceIndependentCorrelationLoss.forward).
         r = torch.fft.irfft(U * D_k - D * U_k, n=m, dim=1)[:, :nt]
         per_trace = 0.5 * (r * r).sum(dim=1)                   # eq. 5, (ns, nr, nc)
 
