@@ -3009,13 +3009,15 @@ html[data-sweep-d],
 }
 
 /* Buttons written as [text](url){ .md-button } in a page (Feedback). The site's
-   link colour would otherwise paint the primary button's label in its own
-   background colour; corners match the cards. */
+   link rule above (accent colour, no bottom border, underline on hover) would
+   otherwise paint the primary button's label in its own background colour and
+   drop each button's bottom edge; corners match the cards. */
 [data-sweep-d] .md-typeset .md-button {
+  border: 0.1rem solid var(--sw-accent);
   border-radius: 10px;
   margin: 0 0.5rem 0.6rem 0;
-  border-color: var(--sw-accent);
   color: var(--sw-accent);
+  text-decoration: none;
 }
 [data-sweep-d] .md-typeset .md-button--primary,
 [data-sweep-d] .md-typeset .md-button--primary:hover,
@@ -3027,4 +3029,8 @@ html[data-sweep-d],
 [data-sweep-d] .md-typeset .md-button:not(.md-button--primary):hover {
   background-color: var(--sw-accent);
   color: #fff !important;
+}
+[data-sweep-d] .md-typeset a.md-button:hover,
+[data-sweep-d] .md-typeset a.md-button:focus {
+  text-decoration: none;
 }
