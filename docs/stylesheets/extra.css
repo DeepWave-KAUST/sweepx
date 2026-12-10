@@ -3034,3 +3034,23 @@ html[data-sweep-d],
 [data-sweep-d] .md-typeset a.md-button:focus {
   text-decoration: none;
 }
+
+/* ─── CHINESE LANDING PAGE ──────────────────────────────────────────────
+   docs/zh/index.md through overrides/zh.html. A page to read, with code:
+   text left-aligned in a narrower column instead of the home page's centred
+   rhythm, and the hero gradient upright (an oblique CJK face looks broken).
+   ─────────────────────────────────────────────────────────────────────── */
+.sweep-hero--zh .sweep-hero__gradient,
+.md-typeset .sweep-hero--zh .sweep-hero__gradient { font-style: normal; }
+html[data-sweep-d] body article.md-content__inner.sweep-home-body.sweep-zh-body {
+  max-width: 880px !important;
+}
+.md-typeset.sweep-zh-body > h2,
+[data-sweep-d] .md-typeset.sweep-zh-body > h2,
+.md-typeset.sweep-zh-body > p,
+[data-sweep-d] .md-typeset.sweep-zh-body > p {
+  text-align: left;
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+}
