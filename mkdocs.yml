@@ -147,7 +147,11 @@ plugins:
   # Download every external asset (Google Fonts, Material's mermaid from unpkg)
   # at build time and serve it from the site: foreign CDNs are unreliable from
   # mainland China.
-  - privacy
+  - privacy:
+      # giscus builds its comment iframe from the URL client.js was loaded
+      # from, so it must stay on giscus.app (overrides/partials/comments.html).
+      assets_exclude:
+        - giscus.app/*
   # Pull each package's docs/ from its own repo at build time. The nav uses
   # `!import <repo-url>` entries below; this plugin resolves them.
   - multirepo:
@@ -406,6 +410,7 @@ nav:
         - Bounds (sigmoid / log / perturbation): opt/parameterization/bounds.md
         - DIP-FWI: opt/parameterization/dip.md
       - References: opt/references.md
+  - Feedback: feedback.md
 
 markdown_extensions:
   - admonition
