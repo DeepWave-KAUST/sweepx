@@ -284,6 +284,11 @@ plugins:
 
 # Top-level tabs. Home is the SWEEPX hero; each package is imported from its
 # own repo. Order here = tab order.
+# The full search results page (Enter in the header box) is reached only
+# from search, not from the nav.
+not_in_nav: |
+  /search.md
+
 nav:
   - Home: index.md
   - Getting started: getting-started.md
@@ -450,4 +455,5 @@ extra_javascript:
   - assets/vendor/katex-0.16.9/katex.min.js
   - assets/vendor/katex-0.16.9/contrib/auto-render.min.js
   - javascripts/katex.js
+  - javascripts/search-page.js
 

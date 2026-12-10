@@ -330,6 +330,105 @@
 }
 [data-sweep-d] .md-search__icon { color: var(--sw-ink3); }
 
+/* Full search results page (docs/search.md, javascripts/search-page.js) */
+[data-sweep-d] .sweep-search__form {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0 0 0.6rem;
+}
+[data-sweep-d] .sweep-search__input {
+  flex: 1;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 0.9rem;
+  border: 1px solid var(--sw-rule);
+  border-radius: 999px;
+  background: rgba(127,127,127,0.06);
+  color: var(--md-default-fg-color);
+  font: inherit;
+  font-size: 0.8rem;
+}
+[data-sweep-d] .sweep-search__input:focus {
+  outline: none;
+  border-color: var(--sw-accent);
+}
+[data-sweep-d] .sweep-search__button {
+  height: 2rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--sw-ink);
+  color: var(--sw-paper);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+[data-sweep-d] .sweep-search__meta {
+  color: var(--sw-ink3);
+  font-size: 0.72rem;
+}
+[data-sweep-d] .md-typeset ol.sweep-search__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+[data-sweep-d] .md-typeset .sweep-search__item {
+  margin: 0;
+  padding: 0.8rem 0;
+  border-top: 1px solid var(--sw-rule);
+}
+[data-sweep-d] .md-typeset .sweep-search__title {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+[data-sweep-d] .sweep-search__path {
+  margin-top: 0.1rem;
+  color: var(--sw-ink3);
+  font-size: 0.62rem;
+}
+[data-sweep-d] .sweep-search__text {
+  margin-top: 0.35rem;
+  font-size: 0.7rem;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+[data-sweep-d] .sweep-search__text > * { display: inline; margin: 0; }
+[data-sweep-d] .md-typeset .sweep-search__text * {
+  white-space: normal;
+  font-size: inherit;
+  line-height: inherit;
+}
+[data-sweep-d] .md-typeset .sweep-search__text code,
+[data-sweep-d] .md-typeset .sweep-search__text pre {
+  padding: 0;
+  background: none;
+}
+[data-sweep-d] .sweep-search__more {
+  margin-top: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sw-ink3);
+  font: inherit;
+  font-size: 0.66rem;
+  cursor: pointer;
+}
+[data-sweep-d] .sweep-search__more:hover { color: var(--md-accent-fg-color); }
+[data-sweep-d] .md-typeset ul.sweep-search__sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.68rem;
+}
+[data-sweep-d] .md-typeset ul.sweep-search__sections > li { margin: 0; }
+
 /* ─── 4. ANNOUNCEMENT STRIP ──────────────────────────────────────────── */
 .sweep-announce {
   background: var(--sw-ink);
