@@ -457,6 +457,18 @@
   letter-spacing: 0.04em;
   margin-top: 0.5rem;
 }
+/* The link between the English and the Chinese landing page, under the meta line. */
+.sweep-hero__lang,
+.md-typeset .sweep-hero__lang {
+  display: inline-block;
+  margin-top: 1.1rem;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--sw-accent);
+  text-decoration: none;
+}
+.sweep-hero__lang:hover,
+.md-typeset .sweep-hero__lang:hover { text-decoration: underline; }
 
 .sweep-home-body {
   max-width: 980px;
