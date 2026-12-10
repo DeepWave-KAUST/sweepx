@@ -18,16 +18,16 @@ with residual $r = d_{\mathrm s} - d_{\mathrm o}$.
 |--------|--------------------|
 | **A.** Data-domain Lp / robust M-estimators | L2, L1, Huber, pseudo-Huber, hybrid L1/L2, Cauchy, Tukey, Geman-McClure, Student-t |
 | **B.** Correlation / amplitude-normalised   | trace-normalised L2, global correlation (NCC), source-independent correlation of convolved wavefields (Song) |
-| **C.** Travel-time / picking                | cross-correlation travel-time |
+| **C.** Travel-time / picking                | cross-correlation travel-time, weighted norm of the correlation (van Leeuwen-Mulder) |
 | **D.** Envelope & phase                     | envelope (p=1,2 / log / squared), instantaneous-phase, **exponentiated phase**, envelope+phase combined, **time-frequency phase/envelope**, max-pooling envelope with shot patching (Mu) |
 | **E.** Frequency / Laplace domain           | freq-L2 (Pratt; frequency-weighted ω-FWI), phase-only, amplitude-only, Shin-Min log, Laplace L2 |
 | **F.** Convolution / matching filter        | Adaptive Waveform Inversion (Warner-Guasch; MSWI of Symes), Luo-Sava deconvolution, deconvolution of damped data (Choi-Alkhalifah), **OT of Matching Filter (OTMF)**, stereo OTMF, adaptive matching filter (Zhu-Fomel) |
 | **G.** Density-domain divergences           | NIM (Liu / Donno), **Jensen-Shannon divergence (Yan 2024)** |
 | **H.** Optimal transport                    | W1 (Métivier; signed form of Engquist-Yang), W2 via CDF (Engquist-Froese / Yang; separate parts, softplus encoding of Qiu), Sinkhorn divergence, unbalanced OT and mixed L1/W2 (Li), Wasserstein-Fisher-Rao (Zhou), GSOT (graph-space), bounded KR norm on gathers (Métivier), HV metric in time and frequency (Han-Slepčev-Yang; Neumann-Yang; Zeng et al.) |
-| **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
+| **I.** Dynamic warping                      | Soft-DTW (with the penalty of Chen et al. 2022; sharp soft-DTW and sharp divergence of Blondel et al. 2021), DTW (Sakoe-Chiba), dynamic-warping traveltime (Ma-Hale) |
 | **J.** Local attribute                      | local normalised cross-correlation; local similarity (Fomel, shaping regularisation) |
 
-A total of **49 PyTorch loss classes** implementing **≈ 57 named misfits**
+A total of **50 PyTorch loss classes** implementing **≈ 61 named misfits**
 across families A-J (the variants of `EnvelopeLoss`, `FrequencyXxxLoss`,
 `SinkhornLoss(debiased=...)`, `OTMFLoss(order=1|2)` count as separate
 misfits in the literature).
@@ -226,7 +226,7 @@ the lags weighted by the positive part of the correlation to the power
 `power` (default 2) and, optionally, by a Gaussian gate around zero lag
 (`sigma`).  This centroid is in neither Luo & Schuster (1991) nor van
 Leeuwen & Mulder (2010).  The weighted norm of the correlation that van
-Leeuwen & Mulder (2010) propose (eqs. 12, 14 and 15) is not implemented.
+Leeuwen & Mulder (2010) propose is `WeightedCorrelationLoss` (C.2).
 
 * Luo, Y. & Schuster, G. T. (1991). *Wave-equation traveltime
   inversion.* **Geophysics** 56 (5), 645-653.
@@ -245,6 +245,30 @@ Leeuwen & Mulder (2010) propose (eqs. 12, 14 and 15) is not implemented.
   not checked against the paper and not implemented: a softmax of the
   cross-correlation is used as weights of a centroid, similar to
   `pick="soft"`.
+
+### C.2 Weighted norm of the correlation — `WeightedCorrelationLoss`
+
+Per trace, with the correlation $C(\tau) = \int d_{\mathrm o}(t+\tau)\,d_{\mathrm s}(t)\,dt$:
+
+$$
+\phi_W = \lVert W\cdot C\rVert_2^2,\qquad
+W^{(1)}_{t_0}(\tau) = \Pi_{t_0}(\tau)\,\tau,\qquad
+W^{(2)}_{t_0}(\tau) = e^{-(\tau/t_0)^2}.
+$$
+
+The linear weight (`weight="linear"`) penalises correlation away from zero
+lag and $\phi_W$ is minimised; the Gaussian weight (`weight="gaussian"`) is
+maximised in the paper, and the loss returns $-\phi_W$.  For one event and
+an even correlation of the source signatures $F$, the linear-weight misfit is
+$\Delta T^2\lVert F\rVert^2 + \lVert W F\rVert^2$ (eq. 16), a parabola in the
+shift whose minimum stays at zero shift when the spectra differ by a phase
+rotation of $\pi/2$, unlike the picked shift of C.1.  Nothing is normalised,
+so $\phi_W$ grows with the amplitudes.
+
+* van Leeuwen, T. & Mulder, W. A. (2010). *A correlation-based misfit
+  criterion for wave-equation traveltime tomography.* **Geophys. J.
+  Int.** 182 (3), 1383-1394.
+  doi:[10.1111/j.1365-246X.2010.04681.x](https://doi.org/10.1111/j.1365-246X.2010.04681.x)
 
 ---
 
@@ -770,6 +794,24 @@ $$
 * Mensch, A. & Blondel, M. (2018). *Differentiable dynamic programming for
   structured prediction and attention.* **ICML**, PMLR 80.
   arXiv:[1802.03676](https://arxiv.org/abs/1802.03676)
+
+Divergence (default) and sharp form (`sharp=True`): the sharp soft-DTW is the
+cost of the expected alignment without the entropy term,
+
+$$
+\mathrm{sharp}_\gamma = \langle E, \Delta\rangle,\qquad
+D_\gamma(x, y) = f(x, y) - \tfrac12[f(x, x) + f(y, y)],
+$$
+
+with $f = \mathrm{sDTW}_\gamma$ or $f = \mathrm{sharp}_\gamma$; $x = y$ is a
+stationary point of both divergences, and the sharp divergence tends to the
+DTW divergence as $\gamma\to0$.  The divergences hardly penalise oscillations
+of one sample, so minimising them to convergence (e.g. interpolating two
+series) can give oscillating solutions.
+
+* Blondel, M., Mensch, A. & Vert, J.-P. (2021). *Differentiable divergences
+  between time series.* **AISTATS**, PMLR 130.
+  arXiv:[2010.08354](https://arxiv.org/abs/2010.08354)
 
 ### I.2 Dynamic time warping — `DTWLoss`
 

@@ -349,6 +349,7 @@ nav:
         - Trace-normalised L2 / NCC: loss/losses/correlation.md
         - Source-independent correlation (Song 2025): loss/losses/source_independent.md
         - Cross-correlation travel-time: loss/losses/traveltime.md
+        - Weighted correlation norm (van Leeuwen 2010): loss/losses/weighted_correlation.md
         - Local traveltime: loss/losses/local_traveltime.md
         - Envelope (Bozdağ / Wu / Chi): loss/losses/envelope.md
         - Instantaneous phase + Envelope+Phase: loss/losses/inst_phase.md
@@ -380,7 +381,7 @@ nav:
         - loss/examples/index.md
         - Robust misfits, Brossier et al. 2010, Aravkin et al. 2011 and others: loss/examples/robust_brossier2010_aravkin2011.ipynb
         - Huber, Guitton & Symes 2003: loss/examples/huber_guitton2003.ipynb
-        - Cross-correlation pick, van Leeuwen & Mulder 2010: loss/examples/traveltime_vanleeuwen2010.ipynb
+        - Cross-correlation pick and weighted norms, van Leeuwen & Mulder 2010: loss/examples/traveltime_vanleeuwen2010.ipynb
         - Local traveltime, Hu et al. 2020: loss/examples/local_traveltime_hu2020.ipynb
         - Local similarity, Fomel 2007: loss/examples/local_similarity_fomel2007.ipynb
         - Source-independent correlation, Song et al. 2025: loss/examples/source_independent_song2025.ipynb
@@ -408,6 +409,7 @@ nav:
         - Bounded KR norm, Métivier et al. 2016: loss/examples/kr_metivier2016.ipynb
         - HV metric, Neumann & Yang 2026, Zeng et al. 2025: loss/examples/hv_neumann2026_zeng2025.ipynb
         - Soft-DTW, Chen et al. 2022: loss/examples/soft_dtw_chen2022.ipynb
+        - Sharp soft-DTW and divergences, Blondel et al. 2021: loss/examples/sharp_soft_dtw_blondel2021.ipynb
         - Dynamic warping, Hale 2013, Ma & Hale 2013: loss/examples/dynamic_warping_hale2013_ma2013.ipynb
         - Multiscale SSIM, He et al. 2026: loss/examples/ssim_he2026.ipynb
       - References: loss/references.md

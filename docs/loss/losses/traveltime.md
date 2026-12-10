@@ -97,8 +97,8 @@ events with different shifts are averaged.  `power` and `sigma` raise
   are implemented by the peak pick.  Their picking misfit $\phi_{\max} =
   (\Delta t)^2$ (eq. 9) is twice the per-trace value returned here.  The
   criterion that the paper proposes, the weighted norm $\phi_W = \|W\cdot
-  C\|_2^2$ (eq. 12) with the weights of eqs 14–15, is a different misfit and
-  is not implemented by this class.
+  C\|_2^2$ (eq. 12) with the weights of eqs 14–15, is a different misfit:
+  [`WeightedCorrelationLoss`](weighted_correlation.md).
 * Gao et al. (2023, eq. 10) shift the synthetic trace, which changes the sign
   of the lag and not the misfit.
 
@@ -130,7 +130,7 @@ to exclude cross terms.
 
 ## Figures of the papers
 
-[Picked cross-correlation shift with unequal source spectra](../examples/traveltime_vanleeuwen2010.ipynb) reproduces Figures 1a, 2a, 3a and 4a of van Leeuwen & Mulder (2010). As in the paper, a phase rotation of the source spectra moves the picked correlation maximum away from the true shift, to the paper's lags, and when the modelled waveform is rotated the adjoint source of the picking misfit keeps its shape and is only shifted. The paper does not say which waveform it rotates. With $\varepsilon_T$ as defined in eq. 10 the picking misfit is $(\Delta T - \varepsilon_T)^2$; the plus sign of eq. 11 (and of eqs. B4 and B5) is probably a typo. The weighted norm and the FBI transform of the correlation, which the paper proposes, are not implemented.
+[Picked shift and weighted correlation norms with unequal source spectra](../examples/traveltime_vanleeuwen2010.ipynb) reproduces Figures 1 to 4 of van Leeuwen & Mulder (2010), except the FBI transforms of panels (d), with this loss for the picking approach and [`WeightedCorrelationLoss`](weighted_correlation.md) for the weighted norms. As in the paper, a phase rotation of the source spectra moves the picked correlation maximum away from the true shift, to the paper's lags, and when the modelled waveform is rotated the adjoint source of the picking misfit keeps its shape and is only shifted. The paper gives neither the arrival times of Figure 4 nor which waveform it rotates; with the modelled waveform at 5.1 s, rotated, and the observed one at 5.0 s the extrema of the adjoint source are at the times of the paper's Figure 4a, with the opposite sign. With $\varepsilon_T$ as defined in eq. 10 the picking misfit is $(\Delta T - \varepsilon_T)^2$; the plus sign of eq. 11 (and of eqs. B4 and B5) is probably a typo.
 
 ![Correlation of two Ricker wavelets and the shift picked by the loss for equal and phase-rotated spectra](../examples/figures/traveltime_vanleeuwen2010_pick.png)
 

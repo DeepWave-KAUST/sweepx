@@ -137,6 +137,11 @@ author.
 * Luo, Y. & Schuster, G. T. (1991). *Wave-equation traveltime inversion.*
   **Geophysics** 56 (5), 645-653.
   doi:[10.1190/1.1443081](https://doi.org/10.1190/1.1443081)
+* van Leeuwen, T. & Mulder, W. A. (2010). *A correlation-based misfit
+  criterion for wave-equation traveltime tomography.*  Geophys. J. Int.
+  182 (3), 1383-1394.
+  doi:[10.1111/j.1365-246X.2010.04681.x](https://doi.org/10.1111/j.1365-246X.2010.04681.x)
+  (`WeightedCorrelationLoss`, eqs. 6, 12, 14 and 15; `CrossCorrelationTraveltimeLoss`, eqs. 6 and 8)
 * Hu, Y., Han, L. G., Liu, Y. S. & Jin, Z. Y. (2020). *Wave equation-based
   local traveltime inversion.* **Earth and Space Science** 7, e2020EA001193.
   doi:[10.1029/2020EA001193](https://doi.org/10.1029/2020EA001193)
@@ -283,6 +288,7 @@ completeness:
 * Blondel, M., Mensch, A. & Vert, J.-P. (2021). *Differentiable divergences
   between time series.* **AISTATS**, PMLR 130.
   [arXiv:2010.08354](https://arxiv.org/abs/2010.08354)
+  (`SoftDTWLoss`: divergence, section 3; `sharp`, eqs. 14 and 15)
 * Bunks, C., Saleck, F. M., Zaleski, S. & Chavent, G. (1995).
   *Multiscale seismic waveform inversion.* **Geophysics** 60 (5),
   1457-1473.

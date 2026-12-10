@@ -5,6 +5,8 @@
   eq. 21).
 * :class:`SoftDTWLoss` ``penalty``: penalised distance of Chen et al. (2022,
   eq. 8) with the prior :math:`I_{ij} = (i - j)^2/n_t^2`.
+* :class:`SoftDTWLoss` ``sharp``: sharp soft-DTW and sharp divergence of
+  Blondel, Mensch & Vert (2021, eqs. 14 and 15, Propositions 4 and 5).
 * :class:`DTWLoss`: DP-equations of the symmetric form of Sakoe & Chiba
   (1978, table I and eqs. 19-22).
 * :class:`DynamicWarpingTraveltimeLoss`: shifts of Hale (2013, eqs. 1, 6-10)
@@ -127,6 +129,126 @@ def test_soft_dtw_penalty_needs_dtw_gamma():
         SoftDTWLoss(band=-1)
     with pytest.raises(ValueError):
         SoftDTWLoss(band=2.5)
+
+
+# --------------------------------------------------------------------------
+# Sharp soft-DTW and sharp divergence (Blondel, Mensch & Vert 2021)
+# --------------------------------------------------------------------------
+def _sharp_torch(x, y, gamma, band=None):
+    """Blondel et al. (2021), eq. 14: <E, C> with E = d dtw_gamma / d C from
+    autograd through algorithm 1 of Cuturi & Blondel (2017) written cell by
+    cell.  C depends on x, so autograd through <E(C), C> gives the gradient
+    E + Hess C of eq. 15 (times dC/dx)."""
+    C = (x[:, None] - y[None, :]) ** 2
+    n, m = C.shape
+    inf = torch.tensor(INF, dtype=torch.float64)
+    r = [[inf] * (m + 1) for _ in range(n + 1)]
+    r[0][0] = torch.tensor(0.0, dtype=torch.float64)
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if band is not None and abs(i - j) > band:
+                continue
+            z = torch.stack([r[i - 1][j - 1], r[i - 1][j], r[i][j - 1]])
+            r[i][j] = C[i - 1, j - 1] - gamma * torch.logsumexp(-z / gamma, 0)
+    (E,) = torch.autograd.grad(r[n][m], C, create_graph=True)
+    return (E * C).sum()
+
+
+def _sharp(**kw):
+    return SoftDTWLoss(sharp=True, normalize_by_length=False, reduction="none", **kw)
+
+
+@pytest.mark.parametrize("band", [None, 3])
+@pytest.mark.parametrize("gamma", [0.05, 1.0])
+def test_sharp_value_and_gradient_are_blondel_eq14_eq15(gamma, band):
+    """Value <E, C> (eq. 14) and its gradient E + Hess C (eq. 15), both from
+    autograd through algorithm 1 written cell by cell."""
+    syn, obs = _pair(nt=10, ntr=2)
+    s = torch.tensor(syn, requires_grad=True)
+    got = _sharp(gamma=gamma, band=band, divergence=False)(s[None, :, :, None], torch.tensor(obs)[None, :, :, None])
+    (g,) = torch.autograd.grad(got.sum(), s)
+    for k in range(syn.shape[1]):
+        x = torch.tensor(syn[:, k], requires_grad=True)
+        want = _sharp_torch(x, torch.tensor(obs[:, k]), gamma, band)
+        (gw,) = torch.autograd.grad(want, x)
+        assert float(got.detach().flatten()[k]) == pytest.approx(float(want.detach()), rel=1e-12)
+        np.testing.assert_allclose(g[:, k].numpy(), gw.numpy(), rtol=1e-10, atol=1e-13)
+
+
+def test_sharp_divergence_is_zero_and_stationary_at_equal_series():
+    """Proposition 4 of Blondel et al. (2021): x = y is a stationary point of
+    the sharp divergence with the squared Euclidean cost."""
+    syn, _ = _pair()
+    x = torch.tensor(syn, requires_grad=True)
+    val = SoftDTWLoss(sharp=True, gamma=0.5, reduction="sum")(x[None, :, :, None], torch.tensor(syn)[None, :, :, None])
+    (g,) = torch.autograd.grad(val, x)
+    assert float(val.detach()) == 0.0
+    assert float(g.abs().max()) < 1e-12
+
+
+def _path_counts(n, m):
+    """Number of monotone alignments through each cell, divided by the total:
+    the expected alignment under the uniform distribution."""
+    f = np.zeros((n + 2, m + 2))
+    f[0, 0] = 1.0
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            f[i, j] = f[i - 1, j - 1] + f[i - 1, j] + f[i, j - 1]
+    b = np.zeros((n + 2, m + 2))
+    b[n + 1, m + 1] = 1.0
+    for i in range(n, 0, -1):
+        for j in range(m, 0, -1):
+            b[i, j] = b[i + 1, j + 1] + b[i + 1, j] + b[i, j + 1]
+    return f[1:n + 1, 1:m + 1] * b[1:n + 1, 1:m + 1] / f[n, m]
+
+
+def _hard_dtw(C):
+    n, m = C.shape
+    r = np.full((n + 1, m + 1), INF)
+    r[0, 0] = 0.0
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            r[i, j] = C[i - 1, j - 1] + min(r[i - 1, j - 1], r[i - 1, j], r[i, j - 1])
+    return r[n, m]
+
+
+def test_sharp_divergence_limits_are_blondel_proposition_5():
+    """S_gamma tends to the DTW divergence as gamma -> 0 and to the mean-cost
+    divergence (cost of the uniform expected alignment) as gamma -> inf.
+    The flat tails of the pulses give alignments whose costs differ by less
+    than 1e-5, so the small gamma must lie well below that; the large-gamma
+    error falls as 1/gamma."""
+    syn, obs = _pair(nt=12, ntr=2)
+    s, o = (torch.tensor(a)[None, :, :, None] for a in (syn, obs))
+
+    def div(f):
+        return [f(syn[:, k], obs[:, k]) - 0.5 * (f(syn[:, k], syn[:, k]) + f(obs[:, k], obs[:, k]))
+                for k in range(syn.shape[1])]
+
+    cost = lambda a, b: (a[:, None] - b[None, :]) ** 2  # noqa: E731
+    E_uniform = _path_counts(12, 12)
+    dtw_div = div(lambda a, b: _hard_dtw(cost(a, b)))
+    mean_div = div(lambda a, b: float((E_uniform * cost(a, b)).sum()))
+    small = _sharp(gamma=1e-8)(s, o).flatten().numpy()
+    large = _sharp(gamma=1e7)(s, o).flatten().numpy()
+    np.testing.assert_allclose(small, dtw_div, rtol=1e-6)
+    np.testing.assert_allclose(large, mean_div, rtol=1e-7)
+
+
+@pytest.mark.parametrize("sharp", [False, True])
+def test_divergence_combines_three_values_as_blondel_section_3(sharp):
+    """D(x, y) = f(x, y) - (f(x, x) + f(y, y)) / 2 with f = dtw_gamma or
+    sharp_gamma, each term evaluated on its own."""
+    syn, obs = (torch.tensor(a)[None, :, :, None] for a in _pair())
+    f = SoftDTWLoss(gamma=0.3, sharp=sharp, divergence=False, reduction="none")
+    want = f(syn, obs) - 0.5 * (f(syn, syn) + f(obs, obs))
+    got = SoftDTWLoss(gamma=0.3, sharp=sharp, reduction="none")(syn, obs)
+    torch.testing.assert_close(got, want, rtol=1e-12, atol=1e-15)
+
+
+def test_sharp_rejects_penalty():
+    with pytest.raises(ValueError, match="sharp"):
+        SoftDTWLoss(sharp=True, divergence=False, penalty=1.0)
 
 
 # --------------------------------------------------------------------------

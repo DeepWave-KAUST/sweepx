@@ -111,6 +111,7 @@ from .unbalanced_ot import (
 )
 from .w1 import Wasserstein1Loss, w1_loss
 from .w2 import Wasserstein2Loss, w2_loss
+from .weighted_correlation import WeightedCorrelationLoss, weighted_correlation_loss
 
 __all__ = [
     "AMFLoss",
@@ -163,6 +164,7 @@ __all__ = [
     "UnbalancedSinkhornLoss",
     "Wasserstein1Loss",
     "Wasserstein2Loss",
+    "WeightedCorrelationLoss",
     "amf_loss",
     "awi_loss",
     "cauchy_loss",
@@ -213,6 +215,7 @@ __all__ = [
     "unbalanced_sinkhorn_loss",
     "w1_loss",
     "w2_loss",
+    "weighted_correlation_loss",
 ]
 
 from sweepx import __version__  # one version for the whole toolkit

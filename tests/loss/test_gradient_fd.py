@@ -85,6 +85,8 @@ def _make(name: str):
         kw["ref_trace"] = 0          # no default reference trace
     if name == "MaxPoolEnvelopeLoss":
         kw["q"] = 2                  # the default q = 10 needs more than 10 receivers
+    if name == "WeightedCorrelationLoss":
+        kw["t0"] = 0.05              # no default width
     if "max_iter" in sig:
         kw["tol"] = 1e-12
         kw["max_iter"] = 50000
@@ -107,6 +109,8 @@ OPTIONS = [
     ("SoftDTWLoss", {"band": 4}),
     ("SoftDTWLoss", {"gamma": 0.1, "divergence": False, "penalty": 9.0}),
     ("SoftDTWLoss", {"gamma": 0.1, "divergence": False, "penalty": 9.0, "band": 6}),
+    ("SoftDTWLoss", {"sharp": True}),
+    ("SoftDTWLoss", {"gamma": 0.1, "sharp": True, "divergence": False, "band": 6}),
     ("DTWLoss", {"slope": 0}),
     ("DTWLoss", {"slope": 2, "band": 6, "cost": "squared"}),
     ("Wasserstein1Loss", {"positive": "mainini"}),
@@ -124,6 +128,7 @@ OPTIONS = [
     ("SourceIndependentCorrelationLoss", {"ref_trace": [2], "offset_one": True}),
     ("MaxPoolEnvelopeLoss", {"q": 2, "patch": (8, 1), "reduction": "sum"}),
     ("MaxPoolEnvelopeLoss", {"q": 4, "kernel": (2, 1), "normalize": False}),
+    ("WeightedCorrelationLoss", {"t0": 0.02, "weight": "gaussian"}),
 ]
 
 

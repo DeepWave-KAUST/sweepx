@@ -81,6 +81,28 @@ and algorithm 6; Chen et al. 2022, eqs. 16-18 and 26).  The adjoint source
 is Chen et al. (2022), eq. 27.  Both recursions cost
 :math:`O(nm)` like the value.
 
+With ``sharp=True`` :math:`\\mathrm{dtw}_\\gamma` is replaced by the sharp
+soft-DTW
+
+.. math::
+
+    \\mathrm{sharp}_\\gamma(\\Delta) = \\langle E_\\gamma(\\Delta), \\Delta\\rangle
+    \\quad\\text{(Blondel, Mensch \\& Vert 2021, eq. 14)},
+
+the cost of the expected alignment without the entropy term that soft-DTW
+adds to it.  It is the directional derivative of
+:math:`\\mathrm{dtw}_\\gamma` along :math:`\\Delta` itself, computed by the
+directional forward recursion above with :math:`I = \\Delta`, and its
+gradient is :math:`E + \\nabla^2\\mathrm{dtw}_\\gamma(\\Delta)\\,\\Delta`
+(their eq. 15) from the directional backward recursion.  With
+``divergence=True`` the value is the sharp divergence
+:math:`S_\\gamma(x, y) = \\mathrm{sharp}_\\gamma(x, y) -
+\\tfrac12[\\mathrm{sharp}_\\gamma(x, x) + \\mathrm{sharp}_\\gamma(y, y)]`
+(section 3, unnumbered), for which :math:`x = y` is a stationary point
+(Proposition 4) and which tends to the DTW divergence as :math:`\\gamma \\to
+0` and to the mean-cost divergence as :math:`\\gamma \\to \\infty`
+(Proposition 5).  It costs about 1.7 times the soft-DTW.
+
 With ``band`` :math:`r`, cells with :math:`|i - j| > r` are left out of all
 recursions (:math:`r_{i,j} = \\infty`): the adjustment window of Sakoe &
 Chiba (1978, eq. 21), with the soft minimum in place of the minimum.
@@ -99,6 +121,18 @@ Differences from the paper
   their figures use.  ``penalty > 0`` requires ``divergence=False``: eq. 8
   is defined for :math:`\\mathrm{dtw}_\\gamma`, not for the divergence.
 * ``band`` is not in Cuturi & Blondel (2017) or Chen et al. (2022).
+* Blondel et al. (2021) use the cost :math:`\\tfrac12(x_i - y_j)^2` (their
+  cost (1)).  Since :math:`\\mathrm{dtw}_{2\\gamma}(2C) = 2\\,\\mathrm{dtw}_\\gamma(C)`,
+  and the same for the sharp soft-DTW and the divergences, their
+  :math:`\\gamma` corresponds to ``gamma`` :math:`= 2\\gamma` here, with twice
+  their value.
+* Sharp soft-DTW: eq. 15 of Blondel et al. (2021) writes the gradient as
+  :math:`E + \\tfrac1\\gamma\\nabla^2\\mathrm{dtw}_\\gamma\\,C`, with their
+  :math:`\\nabla^2` defined without the factor :math:`1/\\gamma` (their
+  appendix, algorithm 4 and eq. B.6, :math:`\\nabla^2 = -\\mathrm{Cov}`).
+  The two are the same gradient; the directional backward recursion here
+  returns the Hessian product with the :math:`1/\\gamma` included.
+  ``sharp=True`` cannot be combined with ``penalty``.
 * Both recursions run over the anti-diagonals :math:`i + j = k`, whose cells
   do not depend on each other, so each step updates a whole anti-diagonal.
   Cuturi & Blondel (2017) loop over :math:`i` and :math:`j`; the cells and
@@ -317,6 +351,34 @@ class _SoftDTWFunction(torch.autograd.Function):
         return grad_out.reshape(-1, 1, 1) * G, None, None, None, None
 
 
+class _SharpFunction(torch.autograd.Function):
+    """Sharp soft-DTW :math:`\\langle E_\\gamma(D), D\\rangle` (Blondel, Mensch &
+    Vert 2021, eq. 14): the directional derivative of soft-DTW along ``D``
+    itself, with the gradient :math:`E + \\nabla^2_D\\mathrm{dtw}_\\gamma\\,D`
+    (their eq. 15)."""
+
+    @staticmethod
+    def forward(ctx, D, gamma, band):
+        R = _soft_dtw_table(D, gamma, band)
+        V = _soft_dtw_directional(D, R, D, gamma, band)
+        n, m = D.shape[-2:]
+        ctx.save_for_backward(D, R, V)
+        ctx.gamma, ctx.band = gamma, band
+        return V[:, n, m].clone()
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad_out: torch.Tensor):
+        D, R, V = ctx.saved_tensors
+        E, Ed = _soft_dtw_alignment(D, R, ctx.gamma, ctx.band, D, V)
+        return grad_out.reshape(-1, 1, 1) * (E + Ed), None, None
+
+
+def _sharp_forward(D: torch.Tensor, gamma: float, band: "int | None" = None) -> torch.Tensor:
+    """Sharp soft-DTW per batch entry (Blondel, Mensch & Vert 2021, eq. 14)."""
+    return _SharpFunction.apply(D, gamma, band)
+
+
 def _soft_dtw_forward(
     D: torch.Tensor,
     gamma: float,
@@ -389,6 +451,13 @@ class SoftDTWLoss(BaseFWILoss):
         :math:`I_{ij} = (i - j)^2/n_t^2` (Le Guen & Thome 2019).  Default 0.
         Eq. 8 is written for :math:`\\mathrm{dtw}_\\gamma`, so a positive
         ``penalty`` needs ``divergence=False``.
+    sharp
+        If True, replace :math:`\\mathrm{dtw}_\\gamma` by the sharp soft-DTW
+        :math:`\\mathrm{sharp}_\\gamma = \\langle E_\\gamma(\\Delta), \\Delta\\rangle`
+        of Blondel, Mensch & Vert (2021, eq. 14), the cost of the expected
+        alignment without the entropy term; with ``divergence=True`` the
+        value is their sharp divergence :math:`S_\\gamma`.  It costs about
+        1.7 times the soft-DTW.  Default False.  Not combined with ``penalty``.
     reduction, mask
         See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
         are masked everywhere are skipped.
@@ -401,6 +470,7 @@ class SoftDTWLoss(BaseFWILoss):
         divergence: bool = True,
         band: "int | None" = None,
         penalty: float = 0.0,
+        sharp: bool = False,
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:
@@ -416,11 +486,17 @@ class SoftDTWLoss(BaseFWILoss):
                 "penalty (Chen et al. 2022, eq. 8) is defined for dtw_gamma; "
                 "pass divergence=False"
             )
+        if penalty > 0 and sharp:
+            raise ValueError(
+                "penalty (Chen et al. 2022, eq. 8) is defined for dtw_gamma, "
+                "not for the sharp soft-DTW"
+            )
         self.gamma = float(gamma)
         self.normalize_by_length = bool(normalize_by_length)
         self.divergence = bool(divergence)
         self.band = int(band) if band is not None else None
         self.penalty = float(penalty)
+        self.sharp = bool(sharp)
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         s, o, _index, _ntr = self._live_traces(syn, obs)
@@ -432,20 +508,27 @@ class SoftDTWLoss(BaseFWILoss):
         # (squared Euclidean cost; Chen et al. 2022, text after eq. 1).
         D_so = (s.unsqueeze(-1) - o.unsqueeze(-2)) ** 2
 
-        Z = None
-        if self.penalty > 0:
-            # Prior of Chen et al. 2022, text after eq. 8 (Le Guen & Thome 2019).
-            k = torch.arange(nt, device=s.device, dtype=s.dtype)
-            Z = ((k[:, None] - k[None, :]) ** 2 / nt ** 2).expand(N, nt, nt)
-        per_trace = _soft_dtw_forward(D_so, self.gamma, self.band, Z, self.penalty)
-        # Soft-DTW divergence (Blondel, Mensch & Vert 2021, section 3).
+        D = D_so
         if self.divergence:
+            # The three terms of the divergence in one batched recursion.
             D_ss = (s.unsqueeze(-1) - s.unsqueeze(-2)) ** 2
             D_oo = (o.unsqueeze(-1) - o.unsqueeze(-2)) ** 2
-            per_trace = per_trace - 0.5 * (
-                _soft_dtw_forward(D_ss, self.gamma, self.band)
-                + _soft_dtw_forward(D_oo, self.gamma, self.band)
-            )
+            D = torch.cat([D_so, D_ss, D_oo], dim=0)
+        if self.sharp:
+            # Sharp soft-DTW (Blondel, Mensch & Vert 2021, eq. 14).
+            value = _sharp_forward(D, self.gamma, self.band)
+        else:
+            Z = None
+            if self.penalty > 0:
+                # Prior of Chen et al. 2022, text after eq. 8 (Le Guen & Thome 2019).
+                k = torch.arange(nt, device=s.device, dtype=s.dtype)
+                Z = ((k[:, None] - k[None, :]) ** 2 / nt ** 2).expand(N, nt, nt)
+            value = _soft_dtw_forward(D, self.gamma, self.band, Z, self.penalty)
+        # Soft-DTW and sharp divergences (Blondel, Mensch & Vert 2021, section 3).
+        if self.divergence:
+            per_trace = value[:N] - 0.5 * (value[N:2 * N] + value[2 * N:])
+        else:
+            per_trace = value
         if self.normalize_by_length:
             per_trace = per_trace / nt
 
@@ -460,6 +543,7 @@ def soft_dtw_loss(
     divergence: bool = True,
     band: "int | None" = None,
     penalty: float = 0.0,
+    sharp: bool = False,
     reduction: str = "mean",
 ) -> torch.Tensor:
     """Functional form of :class:`SoftDTWLoss`."""
@@ -469,6 +553,7 @@ def soft_dtw_loss(
         divergence=divergence,
         band=band,
         penalty=penalty,
+        sharp=sharp,
         reduction=reduction,
     )(syn, obs)
 

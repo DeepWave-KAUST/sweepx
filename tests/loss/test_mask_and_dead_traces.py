@@ -90,6 +90,8 @@ def _make(name: str, **kw):
         kw.setdefault("q", 2)         # the default q = 10 needs more than 10 receivers
     if name in ("HVLoss", "FrequencyHVLoss"):
         kw.setdefault("n_path", 10)   # no default number of path steps
+    if name == "WeightedCorrelationLoss":
+        kw.setdefault("t0", 0.05)     # no default width
     return cls(**kw)
 
 
