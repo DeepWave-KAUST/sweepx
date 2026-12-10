@@ -86,7 +86,7 @@ hide:
 <!-- Feedback banner: the one entry point on the home page to the Feedback tab. -->
 <section class="sweep-ask-wrap">
 <a class="sweep-ask" href="feedback/">
-  <span class="sweep-ask__text"><strong>Missing an equation or a feature?</strong> Tell us what you need; requests shape what we build next.</span>
+  <span class="sweep-ask__text"><strong>Missing an equation or a feature?</strong> Tell us what you need, anonymously and with no sign-in.</span>
   <span class="sweep-ask__link">Leave a request <span aria-hidden="true">→</span></span>
 </a>
 </section>
