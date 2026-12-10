@@ -715,7 +715,10 @@ d_\mathrm{HV}^2(f_0, f_1) = \min_{f_t + f_xv = z}\tfrac12\int_0^1\!\!\int_0^1
 \frac{\partial d_\mathrm{HV}^2}{\partial f_0} = -z(x, 0),
 $$
 
-solved by the alternating scheme of Han et al. (2024, section 4).
+solved by the alternating scheme of Han et al. (2024, section 4).  The
+initial path follows their code (straight lines between matched peaks),
+because the one written in their section 4.3 does not reproduce the shift
+curves of the papers; it is kept as `initial_path="flow"`.
 `FrequencyHVLoss` sums the metric of the real and imaginary parts of the
 spectra along the receiver axis (Zeng et al. 2025).  The damped iteration
 stops before the discrete path is stationary, so $-z(x,0)\,\Delta x$ is

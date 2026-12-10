@@ -44,7 +44,7 @@ gradient $-z(x_i, 0)\,\Delta x$.
 | `kmax` | largest number of matched peaks (default 6, Neumann & Yang 2026) |
 | `match_minima` | also match the minima of the signals |
 | `tol` | stop when the action changes by less than `tol` (default $\Delta x\,\Delta t$) |
-| `initial_path` | `"flow"` (default): $G_1(T(x) - x)$ with the velocity constant in time (section 4.3); `"displacement"`: straight lines from $x$ to $T(x)$ (code of Han et al.) |
+| `initial_path` | `"displacement"` (default): straight lines from $x$ to $T(x)$ (code of Han et al.); `"flow"`: $G_1(T(x) - x)$ with the velocity constant in time (section 4.3) |
 | `freq_band` | `FrequencyHVLoss` only: inclusive range of FFT indices |
 
 `hv_distance(f0, f1, kappa, lam, epsilon, ...)` returns the action and
@@ -73,14 +73,14 @@ $z(x, 0)$ for rows of signals.
 * **Grid in $t$.** $v$ and $z$ are kept at $t_0, \dots, t_{n_\mathrm{path}-1}$,
   where the forward differences $\tau_j \approx f_t$ are defined, and the
   action is their Riemann sum.
-* **Initial path.** By default $(f, z) = G_1(v^{(0)})$ with
-  $v^{(0)} = T(x) - x$ constant in time, as written in section 4.3.  This
+* **Initial path.** Section 4.3 writes $(f, z) = G_1(v^{(0)})$ with
+  $v^{(0)} = T(x) - x$ constant in time (`initial_path="flow"`).  This
   velocity does not carry the peaks to $T$ unless $T(x) - x$ is constant (a
   peak at 0.3 matched to 0.5 ends at 0.474).  Their code builds the
-  displacement interpolation along $x + t\,(T(x) - x)$ instead
-  (`initial_path="displacement"`, with $f_1(T(x))$ interpolated linearly
-  where the code takes the grid value below).  Only the second reproduces
-  the shift curves of the papers; see below.
+  displacement interpolation along $x + t\,(T(x) - x)$ instead, which is
+  the default here (`initial_path="displacement"`, with $f_1(T(x))$
+  interpolated linearly where the code takes the grid value below).  Only
+  the second reproduces the shift curves of the papers; see below.
 * **Non-finite flow.** With small hyper-parameters $G_2$ can give a
   velocity whose forward-Euler flow diverges.  Such a step counts as not
   lowering the action and is rejected (algorithm 3); the code of Han et al.
@@ -135,14 +135,14 @@ data.
 
 ![HV metric of shifted Ricker wavelets for both initial paths](../examples/figures/hv_neumann2026_zeng2025_shift.png)
 
-* **Shifted wavelets.** With 666 path steps for 1001 samples and
-  `initial_path="displacement"` the curves follow the papers: in Figure 2d
-  of Neumann & Yang the metric grows like a parabola and reaches the
-  plateau of the L2 misfit near a shift of 0.24, and in Figure 3d of Zeng
-  et al. it grows smoothly over the whole range, without the dip of the L2
-  misfit where one wavelet lies on the other.  With the default `"flow"`
-  the curves are the same up to shifts of 0.12 and then jump to values
-  close to the L2 misfit.  With 50 path steps the basins of both are much
+* **Shifted wavelets.** With 666 path steps for 1001 samples and the
+  default `initial_path="displacement"` the curves follow the papers: in
+  Figure 2d of Neumann & Yang the metric grows like a parabola and reaches
+  the plateau of the L2 misfit near a shift of 0.24, and in Figure 3d of
+  Zeng et al. it grows smoothly over the whole range, without the dip of
+  the L2 misfit where one wavelet lies on the other.  With `"flow"` the
+  curves are the same up to shifts of 0.12 and then jump to values close
+  to the L2 misfit.  With 50 path steps the basins of both are much
   narrower.  The other panels, computed outside the page with the same
   settings and the displacement initial path, agree with the papers for
   Figure 2 of Neumann & Yang (the L2 regime of panel b; the wide basin of
@@ -167,7 +167,8 @@ data.
   have a flatter bottom than the L2 misfit and change little with
   $\varepsilon$.  With all 851 receivers and steps of 5 m/s they are jagged
   away from the minimum (neighbouring values differ by about 0.05 of the
-  maximum), because the iteration stops at different points.
+  maximum), because the iteration stops at different points.  The flow
+  initial path gives the same curves within 0.05 of the maximum.
 
 ![Gradient of the HV metric against finite differences](../examples/figures/hv_neumann2026_zeng2025_gradient.png)
 

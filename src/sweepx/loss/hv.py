@@ -61,12 +61,12 @@ Each iteration applies :math:`G_2` and then :math:`G_1`, each step damped
 by back-tracking (halving, at most ten times) until the action does not
 increase (their algorithms 2 and 3).  The iteration stops after ``n_iter``
 iterations, when the action changes by less than ``tol``, or when no
-damped step decreases it.  The initial velocity matches the :math:`k`
+damped step decreases it.  The initial path matches the :math:`k`
 most prominent local maxima of :math:`f_0` and :math:`f_1` by a piecewise
-linear map :math:`T` and is :math:`v^{(0)}(x, t) = T(x) - x` (section
-4.3; :math:`k = 0` is :math:`v^{(0)} = 0`); the path is computed for
-:math:`k = 0, \\dots,` ``kmax`` and the one with the smallest action is
-kept (their algorithm 4).
+linear map :math:`T` (section 4.3) and moves each point from :math:`x` to
+:math:`T(x)` (see "Initial path" below; :math:`k = 0` is
+:math:`v^{(0)} = 0`); the path is computed for :math:`k = 0, \\dots,`
+``kmax`` and the one with the smallest action is kept (their algorithm 4).
 
 :class:`HVLoss` returns :math:`d_\\mathrm{HV}^2` between each synthetic trace
 and the observed one (time domain, Neumann & Yang 2026).
@@ -122,21 +122,21 @@ Differences from the papers
   :math:`t_0, \\dots, t_{n_\\mathrm{path}-1}` (left end points, where the
   forward differences :math:`\\tau_j` are defined) and the action is their
   Riemann sum; :math:`f(\\cdot, 1)` is set to :math:`f_1`.
-* Initial path.  ``initial_path="flow"`` (default) is
+* Initial path.  ``initial_path="displacement"`` (default) is the path
+  of their code: each point moves along the straight line from :math:`x`
+  to :math:`T(x)` with value :math:`(1 - t) f_0(x) + t f_1(T(x))`,
+  interpolated back to the grid (with :math:`f_1(T(x))` interpolated
+  linearly, where their code takes the grid value below, and :math:`z`
+  from the differences of :math:`G_2`).  ``initial_path="flow"`` is
   :math:`(f, z) = G_1(v^{(0)})` with :math:`v^{(0)} = T(x) - x` constant in
   time, as written in section 4.3.  Followed for :math:`t \\in [0, 1]`,
   this velocity does not send the peaks to :math:`T` unless :math:`T(x) - x`
   is constant: a peak at 0.3 matched to 0.5 (one landmark) ends at 0.474.
-  ``initial_path="displacement"`` is the path of their code: each point
-  moves along the straight line from :math:`x` to :math:`T(x)` with value
-  :math:`(1 - t) f_0(x) + t f_1(T(x))`, interpolated back to the grid
-  (with :math:`f_1(T(x))` interpolated linearly, where their code takes
-  the grid value below, and :math:`z` from the differences of
-  :math:`G_2`).  For the shifted Ricker pairs of Zeng et al. (2025, Fig.
-  3d) with 667 path steps, ``"flow"`` gives values of half the L2 misfit
-  for shifts of 0.15 and more, ``"displacement"`` values that grow
-  smoothly from 0.02 to 0.32 times the L2 misfit between shifts of 0.15
-  and 0.3, as in the paper.
+  For the shifted Ricker pairs of Zeng et al. (2025, Fig. 3d) with 667
+  path steps, ``"displacement"`` gives values that grow smoothly from 0.02
+  to 0.32 times the L2 misfit between shifts of 0.15 and 0.3, as in the
+  paper, ``"flow"`` values of half the L2 misfit for shifts of 0.15 and
+  more.
 * Peaks.  Local maxima and their prominences are those of
   :func:`scipy.signal.find_peaks` and :func:`scipy.signal.peak_prominences`;
   with fewer than :math:`k` maxima in one of the signals all common ones
@@ -442,7 +442,7 @@ def _peak_map(f0: np.ndarray, f1: np.ndarray, k: int, x: np.ndarray) -> np.ndarr
 def hv_distance(
     f0: torch.Tensor, f1: torch.Tensor, kappa: float, lam: float, epsilon: float,
     n_path: int, n_iter: int = 15, kmax: int = 6, match_minima: bool = False,
-    tol: "float | None" = None, initial_path: str = "flow",
+    tol: "float | None" = None, initial_path: str = "displacement",
 ) -> "tuple[torch.Tensor, torch.Tensor]":
     """Squared HV distance between rows of ``f0`` and ``f1`` and :math:`z(x, 0)`.
 
@@ -593,10 +593,10 @@ class HVLoss(_HVBase):
         (default :math:`\\Delta x\\,\\Delta t`, as in the code of Han et al.).
     initial_path
         Path built from the peak matching :math:`T` for :math:`k > 0`:
-        ``"flow"`` (default) is :math:`G_1(T(x) - x)` with the velocity
-        constant in time (Han et al. 2024, section 4.3); ``"displacement"``
-        moves each point along the straight line from :math:`x` to
-        :math:`T(x)` (their code).  See the module docstring.
+        ``"displacement"`` (default) moves each point along the straight
+        line from :math:`x` to :math:`T(x)` (code of Han et al. 2024);
+        ``"flow"`` is :math:`G_1(T(x) - x)` with the velocity constant in
+        time (their section 4.3).  See the module docstring.
     reduction, mask
         See :class:`BaseFWILoss`.
     """
@@ -612,7 +612,7 @@ class HVLoss(_HVBase):
         kmax: int = 6,
         match_minima: bool = False,
         tol: "float | None" = None,
-        initial_path: str = "flow",
+        initial_path: str = "displacement",
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:
@@ -662,7 +662,7 @@ class FrequencyHVLoss(_HVBase):
         kmax: int = 6,
         match_minima: bool = False,
         tol: "float | None" = None,
-        initial_path: str = "flow",
+        initial_path: str = "displacement",
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
     ) -> None:

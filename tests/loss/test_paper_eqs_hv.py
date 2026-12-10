@@ -223,7 +223,7 @@ def test_a_diverging_flow_counts_as_a_rejected_step(monkeypatch):
     import sweepx.loss.hv as H
     n = 41
     x = torch.linspace(0, 1, n, dtype=torch.float64)
-    g = torch.Generator().manual_seed(72)
+    g = torch.Generator().manual_seed(0)
     f0 = 50 * torch.sin(2 * np.pi * (3 + 4 * torch.rand(1, generator=g)) * x
                         + torch.rand(1, generator=g) * 6)[None]
     f1 = 50 * torch.sin(2 * np.pi * (3 + 4 * torch.rand(1, generator=g)) * x
