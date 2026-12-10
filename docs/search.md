@@ -17,6 +17,7 @@ hide:
     <button class="sweep-search__button" type="submit">Search</button>
   </form>
   <p class="sweep-search__meta" aria-live="polite"></p>
-  <ol class="sweep-search__list"></ol>
+  <div class="sweep-search__filters" role="group" aria-label="Result type"></div>
+  <div class="sweep-search__results"></div>
   <noscript><p>Search needs JavaScript.</p></noscript>
 </div>

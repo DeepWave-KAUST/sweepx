@@ -368,6 +368,40 @@
   color: var(--sw-ink3);
   font-size: 0.72rem;
 }
+[data-sweep-d] .sweep-search__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.2rem 0 0.4rem;
+}
+[data-sweep-d] .sweep-search__filter {
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--sw-rule);
+  border-radius: 999px;
+  background: none;
+  color: var(--md-default-fg-color);
+  font: inherit;
+  font-size: 0.68rem;
+  cursor: pointer;
+}
+[data-sweep-d] .sweep-search__filter:disabled {
+  color: var(--sw-ink3);
+  cursor: default;
+  opacity: 0.6;
+}
+[data-sweep-d] .sweep-search__filter--active {
+  border-color: var(--sw-ink);
+  background: var(--sw-ink);
+  color: var(--sw-paper);
+}
+[data-sweep-d] .md-typeset .sweep-search__heading {
+  margin: 1.4rem 0 0.2rem;
+  color: var(--sw-ink3);
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
 [data-sweep-d] .md-typeset ol.sweep-search__list {
   list-style: none;
   margin: 0;
@@ -375,59 +409,42 @@
 }
 [data-sweep-d] .md-typeset .sweep-search__item {
   margin: 0;
-  padding: 0.8rem 0;
-  border-top: 1px solid var(--sw-rule);
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--sw-rule);
 }
 [data-sweep-d] .md-typeset .sweep-search__title {
-  font-size: 0.9rem;
+  font-size: 0.82rem;
   font-weight: 600;
 }
 [data-sweep-d] .sweep-search__path {
-  margin-top: 0.1rem;
   color: var(--sw-ink3);
-  font-size: 0.62rem;
+  font-size: 0.6rem;
 }
+/* One line of excerpt, two on phones. */
 [data-sweep-d] .sweep-search__text {
-  margin-top: 0.35rem;
-  font-size: 0.7rem;
+  margin-top: 0.15rem;
+  color: var(--sw-ink2);
+  font-size: 0.68rem;
   line-height: 1.5;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-[data-sweep-d] .sweep-search__text > * { display: inline; margin: 0; }
-[data-sweep-d] .md-typeset .sweep-search__text * {
-  white-space: normal;
-  font-size: inherit;
-  line-height: inherit;
-}
-[data-sweep-d] .md-typeset .sweep-search__text code,
-[data-sweep-d] .md-typeset .sweep-search__text pre {
-  padding: 0;
-  background: none;
+@media (max-width: 600px) {
+  [data-sweep-d] .sweep-search__text { -webkit-line-clamp: 2; }
 }
 [data-sweep-d] .sweep-search__more {
-  margin-top: 0.35rem;
+  margin-top: 0.45rem;
   padding: 0;
   border: 0;
   background: none;
-  color: var(--sw-ink3);
+  color: var(--md-typeset-a-color);
   font: inherit;
-  font-size: 0.66rem;
+  font-size: 0.68rem;
   cursor: pointer;
 }
 [data-sweep-d] .sweep-search__more:hover { color: var(--md-accent-fg-color); }
-[data-sweep-d] .md-typeset ul.sweep-search__sections {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.9rem;
-  margin: 0.4rem 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.68rem;
-}
-[data-sweep-d] .md-typeset ul.sweep-search__sections > li { margin: 0; }
 
 /* ─── 4. ANNOUNCEMENT STRIP ──────────────────────────────────────────── */
 .sweep-announce {
