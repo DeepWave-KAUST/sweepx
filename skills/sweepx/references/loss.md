@@ -3,8 +3,8 @@
 Two different things:
 
 1. **Task YAML `loss.kind`** — a fixed set the runner implements.
-2. **`sweepx.loss`** — a library of ~35 `torch.nn.Module` misfits for your own
-   Python loop. Only the kinds in table 1 are reachable from a YAML.
+2. **`sweepx.loss`** — a library of about 50 `torch.nn.Module` misfits for your
+   own Python loop. Only the kinds in table 1 are reachable from a YAML.
 
 ## Contents
 
@@ -49,12 +49,13 @@ zeros are excluded) plus the arguments below; each has a functional twin
 | family | class (key args) | when |
 |---|---|---|
 | Lp / robust | `L2Loss(half=True)`, `L1Loss`, `HuberLoss(delta)`, `PseudoHuberLoss(delta)`, `HybridL1L2Loss(delta)`, `CauchyLoss(c)`, `TukeyLoss(c)`, `GemanMcClureLoss(c)`, `StudentTLoss(nu, sigma)` | good start model; robust ones for outliers / bursts |
-| amplitude-normalised | `GlobalCorrelationLoss(offset_one, demean)`, `TraceNormalizedL2Loss(demean)`, `LocalSimilarityLoss(sigma_samples)` | unknown source scale / coupling (field data) |
-| envelope / phase | `EnvelopeLoss(p, log, squared)`, `InstantaneousPhaseLoss(envelope_weight)`, `EnvelopePhaseLoss(alpha)`, `ExponentiatedPhaseLoss`, `TimeFrequencyPhaseLoss(alpha, n_fft, hop_length)` | cycle skipping; envelope recovers low wavenumbers |
-| frequency / Laplace | `FrequencyDomainL2Loss(freq_band)`, `FrequencyPhaseLoss(freq_band)`, `FrequencyAmplitudeLoss(freq_band)`, `LogarithmicShinMinLoss(freq_band, terms)`, `LaplaceLogLoss(s, dt)`, `DampedL2Loss(s, dt)` | selected frequency bins (`freq_band=(k0, k1)`, rFFT bin indices); logarithmic Laplace-domain misfit; damped early arrivals |
-| traveltime / warping | `CrossCorrelationTraveltimeLoss(dt, pick, max_lag)`, `LocalTraveltimeLoss(window, max_lag, dt)`, `SoftDTWLoss(gamma)` | kinematic misfit, large shifts |
-| matching filter | `AWILoss(dt, direction, weight, mu)`, `DeconvolutionLoss(dt, epsilon, normalize)`, `OTMFLoss(dt, target, epsilon, order)` | far-from-truth start, wavelet-tolerant |
-| integration / OT | `NIMLoss(positive, dt)`, `Wasserstein1Loss(positive, dt)`, `Wasserstein2Loss(positive, dt, n_quantiles)`, `SinkhornLoss(epsilon, n_iter)`, `GSOTLoss(eta, dt, max_shift_samples)`, `JensenShannonLoss(positive)` | convex in shifts; need a positive transform of the signed trace: `positive=` `square`, `abs`, `linear` (x + c), `exp` |
+| amplitude-normalised | `GlobalCorrelationLoss(offset_one, demean)`, `TraceNormalizedL2Loss(demean)`, `LocalSimilarityLoss(sigma_samples)`, `ShapingLocalSimilarityLoss(radius)`, `MultiscaleSSIMLoss(sigmas)` | unknown source scale / coupling (field data) |
+| source-independent | `SourceIndependentL2Loss(ref_trace)`, `SourceIndependentCorrelationLoss(ref_trace)` | unknown wavelet: each trace is convolved with a reference trace of the other gather |
+| envelope / phase | `EnvelopeLoss(p, log, squared)`, `InstantaneousPhaseLoss(envelope_weight)`, `EnvelopePhaseLoss(alpha)`, `ExponentiatedPhaseLoss`, `TimeFrequencyPhaseLoss(alpha, n_fft, hop_length)`, `MaxPoolEnvelopeLoss(q, kernel, patch)` | cycle skipping; envelope recovers low wavenumbers |
+| frequency / Laplace | `FrequencyDomainL2Loss(freq_band, alpha, dt)`, `FrequencyPhaseLoss(freq_band)`, `FrequencyAmplitudeLoss(freq_band)`, `LogarithmicShinMinLoss(freq_band, terms)`, `LaplaceLogLoss(s, dt)`, `DampedL2Loss(s, dt)`, `PhaseDerivativeLoss(freqs, damping, dt)` | selected frequency bins (`freq_band=(k0, k1)`, rFFT bin indices); logarithmic Laplace-domain misfit; damped early arrivals |
+| traveltime / warping | `CrossCorrelationTraveltimeLoss(dt, pick, max_lag)`, `WeightedCorrelationLoss(t0, weight, dt)`, `LocalTraveltimeLoss(window, max_lag, dt)`, `SoftDTWLoss(gamma, band, penalty, sharp)`, `DTWLoss(slope, band, cost)`, `DynamicWarpingTraveltimeLoss(max_lag, dt, max_strain)` | kinematic misfit, large shifts |
+| matching filter | `AWILoss(dt, direction, weight, mu, normalize)`, `DeconvolutionLoss(dt, epsilon, normalize)`, `DampedDeconvolutionLoss(dt, alpha, f_max)`, `OTMFLoss(dt, target, epsilon, order, stereo)`, `AMFLoss(dt, gamma_min, gamma_max)` | far-from-truth start, wavelet-tolerant |
+| integration / OT | `NIMLoss(positive, dt)`, `Wasserstein1Loss(positive, dt)`, `Wasserstein2Loss(positive, dt, n_quantiles)`, `SinkhornLoss(epsilon, max_iter, tol)`, `UnbalancedSinkhornLoss(epsilon, rho, cost)`, `MixedL1WassersteinLoss(lam, epsilon)`, `GSOTLoss(eta, dt, max_shift_samples)`, `KantorovichRubinsteinLoss(dt, dx)`, `SlicedWassersteinLoss(offsets, slopes, dt)`, `HVLoss(n_path)`, `FrequencyHVLoss(n_path, freq_band)`, `JensenShannonLoss(positive)` | convex in shifts; need a positive transform of the signed trace: `positive=` `square`, `abs`, `linear` (x + c), `exp`, `softplus` (W1, W2, Sinkhorn), `split` (W2), `mainini` (W1) |
 
 ```python
 import torch
@@ -88,8 +89,15 @@ print(L2Loss(mask=mask)(syn, obs).item())
 - `L2Loss` defaults to `half=True` (`0.5 * sum`); the YAML `mse` is the
   plain sum of squares, normalised by the runner.
 - Losses that integrate over time (`NIM`, `W1/W2`, `Sinkhorn`, `AWI`,
-  `CrossCorrelationTraveltime`, `LaplaceL2`, ...) take `dt`; pass the real
-  sample interval or step sizes scale accordingly.
+  `CrossCorrelationTraveltime`, `LaplaceLog`, `DampedL2`, ...) take `dt`; pass
+  the real sample interval or step sizes scale accordingly.
+- Several defaults follow the cited papers, e.g. `InstantaneousPhaseLoss` and
+  `FrequencyPhaseLoss` are unweighted, `CrossCorrelationTraveltimeLoss` picks
+  the correlation peak, and the `SinkhornLoss` `epsilon` is relative to the
+  trace duration squared. Each loss page in the docs lists its differences
+  from the paper.
+- `HVLoss` / `FrequencyHVLoss` need `n_path` (no default; sharp wavelets need
+  about two thirds of the trace length).
 - `positive=` decides how signed traces become distributions for OT/NIM/JSD
   losses; `square` is the common choice for oscillatory data.
 - Pick by the start model: L2 only once the start predicts arrivals within

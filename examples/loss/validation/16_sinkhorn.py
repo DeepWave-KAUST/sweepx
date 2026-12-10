@@ -33,7 +33,6 @@ from _common import (  # noqa: E402
 
 from sweepx.loss import SinkhornLoss  # noqa: E402
 from sweepx.loss._utils import normalize_density, positive_transform  # noqa: E402
-from sweepx.loss.sinkhorn import _sinkhorn_log  # noqa: E402
 
 
 NAME = "16_sinkhorn"
@@ -116,12 +115,15 @@ def run() -> dict:
     ax = axes[1, 1]
     half_T = 1.0 / (2.0 * fc)
     tau_grid = np.linspace(-4 * half_T, 4 * half_T, 41)  # coarser due to cost
+    # The loss takes epsilon relative to the squared trace duration; the
+    # values below are in s^2, as in panels (a)-(c).
+    duration = (nt - 1) * dt
     for label, eps_v, debiased, color, ls in [
-        ("ε=1e-2, debiased",  1e-2,  True, "C0", "-"),
-        ("ε=1e-3, debiased",  1e-3,  True, "C2", "-"),
-        ("ε=1e-3, raw",       1e-3, False, "C3", "--"),
+        ("ε=1e-2 s², debiased",  1e-2,  True, "C0", "-"),
+        ("ε=1e-3 s², debiased",  1e-3,  True, "C2", "-"),
+        ("ε=1e-3 s², raw",       1e-3, False, "C3", "--"),
     ]:
-        loss_fn = SinkhornLoss(epsilon=eps_v, n_iter=80, positive="square",
+        loss_fn = SinkhornLoss(epsilon=eps_v / duration ** 2, positive="square",
                                dt=dt, debiased=debiased, reduction="sum")
         vals = scan_shift(loss_fn, syn_np, dt, tau_grid)
         v = (vals - vals.min()) / (vals.max() - vals.min() + 1e-30)

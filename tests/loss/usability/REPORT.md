@@ -1,5 +1,10 @@
 # `sweepx.loss` 可用性测试报告
 
+> **2026-12 补充**：下文是 2026-05-20 的结果。之后多个 loss 的默认值改成了
+> 论文的形式（见 `examples/loss/validation/REPORT.md` 开头的说明），
+> `SinkhornLoss` 的 `epsilon` 改为相对迹长平方、`n_iter` 换成 `max_iter`；
+> 01、02 两个脚本已按新接口换算，保留原来的 ε 和迭代次数。
+>
 > 测试日期：2026-05-20
 > 测试代码：`tests/usability/`
 > 测试目标：验证 `sweepx.loss` 各 loss 函数的实现是否符合原文公式；用 sweep solver
@@ -359,6 +364,10 @@ $$D_\gamma(x, y) = \mathrm{sDTW}_\gamma(x, y) - \tfrac{1}{2}\bigl[\mathrm{sDTW}_
 - `divergence=False`: `syn==obs → −1.68`（仍是旧行为，向后兼容）。
 
 ### 6.3 LaplaceL2Loss **不是 Shin-Cha 2008 严格意义上的 Laplace-domain FWI**
+
+> **2026-12 补充**：已处理。时间域阻尼 L2 改名 `DampedL2Loss`（`LaplaceL2Loss`
+> 保留为弃用别名），Shin-Cha 2008 的对数 Laplace 域误差另行实现为
+> `LaplaceLogLoss`。
 
 **问题**：`LaplaceL2Loss._pointwise` 返回 `½ Σ_t (e^{−st}(d_s − d_o))²`，是"时间域阻尼 L2"。
 而 Shin & Cha (2008, eq. 4–11) 严格用的是：(1) 复频率下的 Helmholtz 方程；(2) `log D(s) = log|D(s)| + i arg D(s)` 的**对数** Laplace 域 misfit。

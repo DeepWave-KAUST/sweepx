@@ -39,8 +39,8 @@ loss.backward()
 
 ## What is implemented
 
-Thirty-six misfits, from least squares and robust norms to envelope, phase,
-matching-filter and optimal-transport misfits. The pages under
+Fifty-two misfits, from least squares and robust norms to envelope, phase,
+warping, matching-filter and optimal-transport misfits. The pages under
 [**Loss functions**](losses/index.md) give each one's formula, its reference with
 a DOI and the tests that check it; the [**References**](references.md) page lists
 every source paper.

@@ -116,8 +116,10 @@ SCAN_LOSSES = {
     "Wasserstein1Loss":     lambda dt: sl.Wasserstein1Loss(positive="linear", dt=dt),
     "Wasserstein2Loss":     lambda dt: sl.Wasserstein2Loss(
         positive="linear", dt=dt, n_quantiles=128),
+    # epsilon is relative to the squared trace duration: 4e-4 s^2 on the
+    # 512-sample traces of scan_loss; 50 sweeps as in the original runs.
     "SinkhornLoss":         lambda dt: sl.SinkhornLoss(
-        positive="linear", dt=dt, epsilon=4e-4, n_iter=50),
+        positive="linear", dt=dt, epsilon=4e-4 / (511 * dt) ** 2, max_iter=50),
     "LocalSimilarityLoss":  lambda dt: sl.LocalSimilarityLoss(sigma_samples=8.0),
     # Soft-DTW and GSOT only with shorter trace
     "SoftDTWLoss":          lambda dt: sl.SoftDTWLoss(gamma=1.0),

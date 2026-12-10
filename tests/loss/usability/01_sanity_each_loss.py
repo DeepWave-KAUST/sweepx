@@ -97,8 +97,11 @@ LOSS_FACTORIES = {
         sl.Wasserstein1Loss(positive="linear", dt=dt),
     "Wasserstein2Loss":     lambda dt=1e-3, **k:
         sl.Wasserstein2Loss(positive="linear", dt=dt, n_quantiles=128),
+    # epsilon is relative to the squared trace duration: 1e-4 s^2 on the
+    # 512-sample traces of run_one; 32 sweeps as in the original runs.
     "SinkhornLoss":         lambda dt=1e-3, **k:
-        sl.SinkhornLoss(positive="linear", dt=dt, epsilon=1e-4, n_iter=32),
+        sl.SinkhornLoss(positive="linear", dt=dt, epsilon=1e-4 / (511 * dt) ** 2,
+                        max_iter=32),
     # ----- Family I: dynamic warping ---------------------------------------
     # SoftDTW is O(nt^2) with Python loops — keep nt small for sanity.
     # GSOT is O(nt^3) — even smaller.

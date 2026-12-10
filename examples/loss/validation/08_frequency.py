@@ -2,7 +2,9 @@
 
 Covers `FrequencyDomainL2Loss` (Pratt 1998), `FrequencyAmplitudeLoss`
 (Shin-Min 2006), `FrequencyPhaseLoss` (Bednar-Shin-Pyun 2007),
-`LogarithmicShinMinLoss` (Shin-Min 2006), `LaplaceL2Loss` (Shin-Cha 2008).
+`LogarithmicShinMinLoss` (Shin-Min 2006) and the damped L2 `DampedL2Loss`
+(the time-domain counterpart of Shin-Cha 2008; their logarithmic misfit is
+`LaplaceLogLoss`).
 
 Recipe:
 * Build a Ricker pair with a time-shift τ.
@@ -125,7 +127,7 @@ def run() -> dict:
         ("FreqAmplitude",       FrequencyAmplitudeLoss(reduction="sum"), "C1"),
         ("FreqPhase",           FrequencyPhaseLoss(reduction="sum"), "C2"),
         ("ShinMin log",         LogarithmicShinMinLoss(reduction="sum"), "C3"),
-        ("LaplaceL2 (s=5, dt=1e-3)", DampedL2Loss(s=5.0, dt=dt, reduction="sum"), "C4"),
+        ("DampedL2 (s=5, dt=1e-3)", DampedL2Loss(s=5.0, dt=dt, reduction="sum"), "C4"),
     ]
     for entry in cfg:
         label, loss_fn, color = entry[0], entry[1], entry[2]

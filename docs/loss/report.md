@@ -457,10 +457,24 @@ $$
   1904-1916.
   doi:[10.1093/gji/ggt351](https://doi.org/10.1093/gji/ggt351)
 
-### E.5 Laplace L2 — `LaplaceL2Loss`
+### E.5 Laplace domain — `LaplaceLogLoss`, `DampedL2Loss`
+
+`LaplaceLogLoss` compares the logarithms of the Laplace transforms of the
+traces, for one or several damping constants $s$ (Shin & Cha 2008, eqs. 1,
+8 and 9; complex $s = \sigma + i\omega$ as in Shin & Cha 2009, eqs. 1, 9 and
+10):
 
 $$
-\mathcal J_{\mathrm{Laplace}} = \tfrac12 \sum_t (e^{-s t}(d_{\mathrm s} - d_{\mathrm o}))^2.
+\tilde d(s) = \int_0^\infty d(t)\,e^{-st}\,dt,\qquad
+\mathcal J = \sum_s \sum_{\mathrm{traces}}
+\bigl|\ln\bigl(\tilde d_{\mathrm s}(s)/\tilde d_{\mathrm o}(s)\bigr)\bigr|^2 .
+$$
+
+`DampedL2Loss` (formerly `LaplaceL2Loss`, kept as a deprecated alias) is the
+L2 misfit of exponentially damped traces in the time domain:
+
+$$
+\mathcal J_{\mathrm{damped}} = \tfrac12 \sum_t (e^{-s t}(d_{\mathrm s} - d_{\mathrm o}))^2.
 $$
 
 * Shin, C. & Cha, Y. H. (2008). *Waveform inversion in the Laplace
