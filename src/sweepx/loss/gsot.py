@@ -1,69 +1,106 @@
-"""Graph-space Optimal Transport (GSOT) FWI misfit.
+"""Graph-space optimal transport (GSOT) misfit of Métivier et al. (2019).
 
-The graph-space approach of Métivier et al. (2018) embeds each sampled
-trace in the *time-amplitude plane*
-
-.. math::
-
-    \\mathcal G[d] = \\bigl\\{(t_i,\\, d(t_i))\\bigr\\}_{i=0}^{n_t-1},
-
-assigns one observed sample to one synthetic sample via a permutation
-:math:`\\sigma\\in S_{n_t}`, and pays a 2-D ground cost
+A sampled trace is seen as the point cloud :math:`(t_i, d_i)` in the
+time-amplitude plane (Métivier et al. 2019, eq. 32).  Between two clouds of
+:math:`K` points of equal mass the :math:`p`-Wasserstein distance is a linear
+sum assignment problem,
 
 .. math::
 
-    c\\bigl((t_i, d_s(t_i)),\\,(t_j, d_o(t_j))\\bigr) \\;=\\;
-        \\eta\\,(t_i - t_j)^2 + (d_s(t_i) - d_o(t_j))^2.
+    W_p(\\mu, \\nu)^p = \\frac{1}{K} \\min_{\\sigma \\in S(K)}
+        \\sum_{i=1}^{K} \\|u_i - v_{\\sigma(i)}\\|^p
+    \\quad\\text{(eq. 16)},
 
-The misfit is the minimum-cost permutation:
-
-.. math::
-
-    \\mathcal J_{\\mathrm{GSOT}}(m) \\;=\\;
-        \\min_{\\sigma\\in S_{n_t}}\\sum_{i=0}^{n_t-1}
-            c\\bigl((t_i, d_s(t_i)),\\,(t_{\\sigma(i)}, d_o(t_{\\sigma(i)}))\\bigr).
-
-The weighting parameter :math:`\\eta = (\\Delta d_{\\max}/\\Delta t_{\\max})^2`
-balances the time and amplitude axes; Métivier et al. (2018) recommend
-:math:`\\eta = (\\sigma_d/T_{\\mathrm{shift,max}})^2` where
-:math:`T_{\\mathrm{shift,max}}` is the largest plausible traveltime
-error.
-
-Solver
-------
-The exact min-cost assignment is solved by the **Hungarian / Jonker-
-Volgenant** algorithm.  We delegate that to ``scipy.optimize.linear_sum_assignment``
-which is :math:`O(n_t^3)` -- adequate for traces with a few hundred
-samples (decimate the data otherwise).
-
-Differentiability
------------------
-Once the permutation :math:`\\sigma^\\star` has been computed (via SciPy),
-we still need a gradient.  We use the *envelope theorem*: for the optimal
-:math:`\\sigma^\\star`,
+and the misfit of one trace is, with the optimal permutation
+:math:`\\sigma^*`,
 
 .. math::
 
-    \\nabla_{d_s(t_i)}\\,\\mathcal J_{\\mathrm{GSOT}} =
-        2\\bigl(d_s(t_i) - d_o(t_{\\sigma^\\star(i)})\\bigr),
+    h_{W_p}(d_\\mathrm{cal}, d_\\mathrm{obs}) = K\\,W_p^p =
+        \\sum_{i=1}^{K} |t_i - t_{\\sigma^*(i)}|^p
+        + |d_{\\mathrm{cal},i} - d_{\\mathrm{obs},\\sigma^*(i)}|^p
+    \\quad\\text{(eqs. 31, 33)}.
 
-so we re-implement the loss in PyTorch *given* the SciPy-computed
-permutation -- gradients flow naturally.  This is the standard approach
-in differentiable OT (Cuturi 2013; Genevay et al. 2018).
+Time and amplitude are balanced by a factor :math:`\\eta` on the amplitude,
+
+.. math::
+
+    c^\\eta_{ij} = |t_i - t_j|^p
+        + |\\eta\\,(d_{\\mathrm{cal},i} - d_{\\mathrm{obs},j})|^p
+    \\quad\\text{(eq. 90)}, \\qquad
+    \\eta = \\frac{\\Delta T}{A} \\quad\\text{(eq. 92)},
+
+where :math:`A` is the largest amplitude range of the two traces (eq. 88) and
+:math:`\\Delta T` is the largest time shift expected.  The permutation is
+piecewise constant in the data, so the adjoint source is
+
+.. math::
+
+    \\frac{\\partial h_{W_p}}{\\partial d_{\\mathrm{cal},k}} =
+        p\\,\\eta^p\\,|d_{\\mathrm{cal},k} - d_{\\mathrm{obs},\\sigma^*(k)}|^{p-2}
+        \\bigl(d_{\\mathrm{cal},k} - d_{\\mathrm{obs},\\sigma^*(k)}\\bigr)
+    \\quad\\text{(eq. 91; eq. 70 for } \\eta = 1\\text{)}.
+
+This module implements :math:`p = 2` with the cost
+
+.. math::
+
+    c_{ij} = \\eta_c\\,(t_i - t_j)^2 + (d_{\\mathrm{syn},i} - d_{\\mathrm{obs},j})^2 ,
+
+i.e. eq. 90 with :math:`\\eta = \\eta_c^{-1/2}`, multiplied by :math:`\\eta_c`.
+The assignment is solved exactly with
+``scipy.optimize.linear_sum_assignment`` (:math:`O(n_t^3)`), the loss is
+evaluated in PyTorch with the permutation held fixed, and automatic
+differentiation gives :math:`2\\,(d_{\\mathrm{syn},i} - d_{\\mathrm{obs},\\sigma^*(i)})`,
+which is eq. 70 for :math:`p = 2`.
+
+Differences from the paper
+--------------------------
+* ``eta`` multiplies the squared time difference; in eq. 90 :math:`\\eta`
+  multiplies the amplitude.  With :math:`\\eta = \\eta_c^{-1/2}` the
+  permutation is the same and the value is :math:`\\eta_c` times eq. 89, so
+  the loss has units of squared amplitude and the gradient is eq. 91 times
+  :math:`\\eta_c`.
+* With ``eta=None``, :math:`\\eta_c = (\\max|d_\\mathrm{obs}| / \\Delta T)^2`
+  for each trace, with :math:`\\Delta T = n_t\\,\\Delta t / 4`.  This is eq. 92
+  with :math:`A` replaced by the peak absolute amplitude of the observed
+  trace (eq. 88 uses the largest range between the extrema of both traces)
+  and with a default :math:`\\Delta T` of a quarter of the trace.  The paper
+  gives no default for :math:`\\Delta T`; it is chosen by the user.
+* Only :math:`p = 2` is implemented.
+* The trace weights :math:`w_\\mathrm{obs}` of eqs. 98-99 (mean energy of the
+  observed trace) are not applied.  With ``eta=None`` each trace carries the
+  factor :math:`\\max|d_\\mathrm{obs}|^2 / \\Delta T^2` relative to eq. 89.
+* The assignment is solved exactly.  The paper uses the auction algorithm
+  with :math:`\\varepsilon`-scaling (section 4.2), which is approximate.
+* ``max_shift_samples`` forbids assignments with :math:`|i - j|` above the
+  given number of samples.  The paper has no such constraint; restricting the
+  displacement is mentioned as a perspective in its section 6.
+* The mask is applied as a mute and fully masked traces are skipped.
+  ``reduction="mean"`` averages over the live traces; eq. 30 is a sum over
+  sources and receivers.
+* Métivier et al. (2018) is a different method: the trace is mapped to a
+  Gaussian-smoothed graph on a 2-D (time, amplitude) grid (their eqs. 16-17)
+  and compared with a Wasserstein distance on that grid (their eq. 19).
+  There is no assignment problem in that paper, and it is not what this
+  module computes.
+
+Equation numbers of Métivier et al. (2019) follow the HAL version
+(hal-02325618).
 
 References
 ----------
+* Métivier, L., Brossier, R., Mérigot, Q. & Oudet, E. (2019). *A graph
+  space optimal transport distance as a generalization of Lp distances:
+  application to a seismic imaging inverse problem.*  **Inverse Problems**
+  35 (8), 085001.  doi:10.1088/1361-6420/ab206f
 * Métivier, L., Allain, A., Brossier, R., Mérigot, Q., Oudet, E. &
   Virieux, J. (2018). *Optimal transport for mitigating cycle skipping
-  in FWI: a graph-space transform approach.*  Geophysics 83 (5),
-  R515-R540.  doi:10.1190/geo2017-0807.1
-* Métivier, L., Brossier, R., Mérigot, Q. & Oudet, E. (2019). *A graph
-  space optimal transport distance as a generalisation of Lp distances:
-  application to a seismic imaging inverse problem.*  Inverse Problems
-  35 (8), 085001.  doi:10.1088/1361-6420/ab206f
+  in full-waveform inversion: A graph-space transform approach.*
+  **Geophysics** 83 (5), R515-R540.  doi:10.1190/geo2017-0807.1
 * Jonker, R. & Volgenant, A. (1987). *A shortest augmenting path
   algorithm for dense and sparse linear assignment problems.*
-  Computing 38 (4), 325-340.  doi:10.1007/BF02278710
+  **Computing** 38 (4), 325-340.  doi:10.1007/BF02278710
 """
 
 from __future__ import annotations
@@ -72,7 +109,7 @@ from typing import Optional
 
 import torch
 
-from .base import BaseFWILoss, flatten_traces, to_canonical
+from .base import BaseFWILoss
 
 try:
     from scipy.optimize import linear_sum_assignment as _scipy_lsa  # type: ignore
@@ -82,7 +119,7 @@ except ImportError:                                                   # pragma: 
 
 
 def _solve_assignment(cost: torch.Tensor) -> torch.Tensor:
-    """Hungarian solver wrapping ``scipy.optimize.linear_sum_assignment``.
+    """Exact linear assignment (``scipy.optimize.linear_sum_assignment``, a modified Jonker-Volgenant algorithm).
 
     Parameters
     ----------
@@ -104,21 +141,27 @@ def _solve_assignment(cost: torch.Tensor) -> torch.Tensor:
 
 
 class GSOTLoss(BaseFWILoss):
-    """Graph-space Optimal Transport FWI misfit (Métivier et al. 2018).
+    """Graph-space optimal transport misfit for :math:`p = 2`
+    (Métivier et al. 2019, eqs. 33 and 89-90, scaled by ``eta``).
 
     Parameters
     ----------
     eta
-        Weight on the squared *time* cost.  Set to
-        ``(max|d| / max_lag)**2`` for a typical seismic gather.  If
-        ``None``, we estimate it from each trace automatically.
+        Weight on the squared *time* difference, in units of squared
+        amplitude over squared time.  It corresponds to
+        :math:`\\eta^{-2}` of Métivier et al. (2019), eq. 90, i.e. to
+        ``(A / Delta_T)**2`` in the notation of eq. 92.  If ``None``, it is
+        set per trace from the peak absolute amplitude of the observed trace
+        and ``Delta_T = nt * dt / 4``.
     dt
         Sampling interval in seconds.
     max_shift_samples
-        If given, restrict the assignment to within ``+/- max_shift_samples``
-        samples around the identity to make the :math:`O(n_t^3)` Hungarian
-        solver cheaper (Métivier et al. 2018, sec. 3.3 -- this is the
-        ``banded`` GSOT).  Pass ``None`` (default) for unrestricted GSOT.
+        If given, restrict the assignment to ``|i - j| <= max_shift_samples``.
+        This constraint is not part of Métivier et al. (2019).  Pass ``None``
+        (default) for the unrestricted assignment.
+    reduction, mask
+        See :class:`BaseFWILoss`.  The mask is applied as a mute; traces that
+        are masked everywhere are skipped.
     """
 
     def __init__(
@@ -145,14 +188,9 @@ class GSOTLoss(BaseFWILoss):
         )
 
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        syn_c, _ = to_canonical(syn)
-        obs_c, _ = to_canonical(obs)
-        if syn_c.shape != obs_c.shape:
-            raise ValueError(
-                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
-            )
-        s, _ = flatten_traces(syn_c)
-        o, _ = flatten_traces(obs_c)
+        s, o, _index, _ntr = self._live_traces(syn, obs)
+        if s.shape[0] == 0:
+            return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
         N, nt = s.shape
 
         t = torch.arange(nt, device=s.device, dtype=s.dtype) * self.dt
@@ -162,16 +200,21 @@ class GSOTLoss(BaseFWILoss):
         per_trace = torch.zeros(N, device=s.device, dtype=s.dtype)
         BIG = 1.0e30
         for n in range(N):
-            # Amplitude cost
+            # Amplitude part of Métivier et al. 2019, eq. 90 (p = 2)
             amp_cost = (s[n].unsqueeze(0) - o[n].unsqueeze(1)) ** 2  # (nt, nt) [j=obs_t, i=syn_t]
             # Effective eta
             eta = self.eta
             if eta is None:
-                # Métivier (2018): eta = (max|d|/Tshiftmax)^2 with Tshiftmax = nt*dt/4
-                d_max = float(torch.maximum(s[n].abs().max(), o[n].abs().max()).item())
+                # eta = (max|d_obs| / Tshiftmax)^2 with Tshiftmax = nt*dt/4:
+                # Métivier et al. 2019, eq. 92, with A = max|d_obs| (not eq. 88)
+                # and Delta_T = nt*dt/4 (a default of this package).
+                # The amplitude scale is taken from the observed trace only,
+                # so eta is a constant of the inversion.
+                d_max = float(o[n].abs().max())
                 Tshift = nt * self.dt / 4.0
                 eta = (d_max / Tshift) ** 2 + 1e-30
-            # Total cost C[i, j] = eta * (t_i - t_j)^2 + (s_i - o_j)^2
+            # Total cost C[i, j] = eta * (t_i - t_j)^2 + (s_i - o_j)^2:
+            # eta times Métivier et al. 2019, eq. 90, with eta_paper = eta**-0.5.
             # We orient so rows=i (syn time), cols=j (obs time).
             cost = eta * time_cost + amp_cost.t()
             if self.max_shift_samples is not None:
@@ -181,16 +224,14 @@ class GSOTLoss(BaseFWILoss):
                 forbidden = (idx_i - idx_j).abs() > self.max_shift_samples
                 cost = cost.masked_fill(forbidden, BIG)
 
+            # Métivier et al. 2019, eq. 16: optimal permutation (exact solver).
             col = _solve_assignment(cost)
-            # Differentiable loss with the optimal permutation held fixed
+            # eta times eq. 89 with the optimal permutation held fixed; its
+            # derivative is 2 (s_i - o_sigma(i)), eq. 70 for p = 2.
             o_perm = o[n][col]
             per_trace[n] = (eta * (t - t[col]) ** 2 + (s[n] - o_perm) ** 2).sum()
 
-        if self.reduction == "mean":
-            return per_trace.mean()
-        if self.reduction == "sum":
-            return per_trace.sum()
-        return per_trace
+        return self._reduce_traces(per_trace, _index, _ntr)
 
 
 def gsot_loss(
@@ -201,6 +242,7 @@ def gsot_loss(
     max_shift_samples: Optional[int] = None,
     reduction: str = "mean",
 ) -> torch.Tensor:
+    """Functional form of :class:`GSOTLoss`."""
     return GSOTLoss(
         eta=eta,
         dt=dt,

@@ -112,8 +112,8 @@ def loss_factories(dt):
         "NCC":       sl.GlobalCorrelationLoss(reduction="sum"),
         "Envelope":  sl.EnvelopeLoss(p=2, reduction="sum"),
         "FreqL2":    sl.FrequencyDomainL2Loss(reduction="sum"),
-        "Laplace":   sl.LaplaceL2Loss(s=3.0, dt=dt, reduction="sum"),
-        "AWI":       sl.AWILoss(dt=dt, epsilon=1e-4, reduction="sum"),
+        "Laplace":   sl.DampedL2Loss(s=3.0, dt=dt, reduction="sum"),
+        "AWI":       sl.AWILoss(direction="syn", solver="spectral", dt=dt, epsilon=1e-4, reduction="sum"),
         "W1":        sl.Wasserstein1Loss(positive="abs", dt=dt, reduction="sum"),
         "NIM":       sl.NIMLoss(positive="square", dt=dt, reduction="sum"),
     }

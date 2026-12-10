@@ -23,7 +23,7 @@ def test_zero_when_identical():
     nt, dt = 128, 1e-3
     t = np.arange(nt) * dt
     o = torch.tensor(_gaussian(t, 0.05, 0.01)).view(1, nt, 1, 1).double()
-    for positive in ("square", "abs", "exp", "linear"):
+    for positive in ("square", "abs", "exp", "linear", "peak_linear"):
         loss = JensenShannonLoss(positive=positive, reduction="sum")(o, o)
         assert float(loss) < 1e-10, positive
 

@@ -12,8 +12,8 @@ Invariants checked for each loss, on a tiny single trace:
 2. **backward** produces a finite gradient with non-zero norm
    (the misfit actually depends on ``syn``);
 3. **identical inputs** give a near-zero, non-negative misfit
-   (catches e.g. the raw soft-DTW negativity bug; AWI/OTMF/Deconvolution
-   carry an O(epsilon) Tikhonov residual, still well under the bound).
+   (catches e.g. the raw soft-DTW negativity bug; AWI/Deconvolution
+   carry a small residual from the stabiliser, still well under the bound).
 """
 from __future__ import annotations
 
@@ -22,9 +22,11 @@ import pytest
 import torch
 
 from sweepx.loss import (
+    AMFLoss,
     AWILoss,
     CauchyLoss,
     CrossCorrelationTraveltimeLoss,
+    LocalTraveltimeLoss,
     DeconvolutionLoss,
     EnvelopeLoss,
     EnvelopePhaseLoss,
@@ -38,15 +40,22 @@ from sweepx.loss import (
     HybridL1L2Loss,
     InstantaneousPhaseLoss,
     JensenShannonLoss,
+    KantorovichRubinsteinLoss,
     L1Loss,
     L2Loss,
-    LaplaceL2Loss,
+    DampedDeconvolutionLoss,
+    DampedL2Loss,
+    LaplaceLogLoss,
     LocalSimilarityLoss,
+    ShapingLocalSimilarityLoss,
+    MultiscaleSSIMLoss,
     LogarithmicShinMinLoss,
     NIMLoss,
     OTMFLoss,
+    PhaseDerivativeLoss,
     PseudoHuberLoss,
     SinkhornLoss,
+    SlicedWassersteinLoss,
     SoftDTWLoss,
     StudentTLoss,
     TimeFrequencyPhaseLoss,
@@ -82,6 +91,7 @@ def _make_losses():
         ("GlobalCorrelation", GlobalCorrelationLoss()),
         ("TraceNormalizedL2", TraceNormalizedL2Loss()),
         ("CrossCorrelationTraveltime", CrossCorrelationTraveltimeLoss(dt=1e-3)),
+        ("LocalTraveltime", LocalTraveltimeLoss(window=6.0, max_lag=12, dt=1e-3)),
         ("Envelope_p2", EnvelopeLoss(p=2)),
         ("Envelope_log", EnvelopeLoss(log=True)),
         ("Envelope_sq", EnvelopeLoss(squared=True)),
@@ -94,18 +104,27 @@ def _make_losses():
         ("FrequencyAmplitude", FrequencyAmplitudeLoss()),
         ("FrequencyPhase", FrequencyPhaseLoss()),
         ("LogarithmicShinMin", LogarithmicShinMinLoss()),
-        ("LaplaceL2", LaplaceL2Loss(s=5.0, dt=1e-3)),
+        ("DampedL2", DampedL2Loss(s=5.0, dt=1e-3)),
+        ("LaplaceLog", LaplaceLogLoss(dt=1e-3)),
         ("AWI", AWILoss(dt=1e-3)),
         ("Deconvolution", DeconvolutionLoss(dt=1e-3)),
+        # nt = 48 at 1 ms: bins every 20.8 Hz, so the band must reach well above 3 Hz.
+        ("DampedDeconvolution", DampedDeconvolutionLoss(dt=1e-3, f_max=200.0)),
+        ("AMF", AMFLoss(dt=1e-3)),
         ("OTMF_2", OTMFLoss(dt=1e-3, order=2)),
         ("OTMF_1", OTMFLoss(dt=1e-3, order=1)),
         ("NIM", NIMLoss(dt=1e-3)),
         ("JensenShannon", JensenShannonLoss()),
+        ("KantorovichRubinstein", KantorovichRubinsteinLoss(dt=1e-3)),
         ("Wasserstein1", Wasserstein1Loss(dt=1e-3)),
         ("Wasserstein2", Wasserstein2Loss(dt=1e-3, n_quantiles=64)),
-        ("Sinkhorn", SinkhornLoss(epsilon=1e-2, n_iter=20, dt=1e-3)),
+        ("Sinkhorn", SinkhornLoss(epsilon=1e-2, dt=1e-3)),
+        ("SlicedWasserstein", SlicedWassersteinLoss([0.0], [0.0], dt=1e-3, c=5.0)),
+        ("PhaseDerivative", PhaseDerivativeLoss((10.0, 30.0), (0.0, 50.0), dt=1e-3)),
         ("SoftDTW", SoftDTWLoss(gamma=1.0)),
         ("LocalSimilarity", LocalSimilarityLoss(sigma_samples=4.0)),
+        ("ShapingLocalSimilarity", ShapingLocalSimilarityLoss(radius=7)),
+        ("MultiscaleSSIM", MultiscaleSSIMLoss()),
     ]
     if HAS_SCIPY:
         losses.append(("GSOT", GSOTLoss(dt=1e-3)))
@@ -151,8 +170,8 @@ def test_backward_finite_nonzero_grad(loss):
 def test_identical_inputs_near_zero(loss):
     """loss(x, x) must be finite, non-negative, and small.
 
-    Exactly zero for most losses; AWI/OTMF/Deconvolution leave an
-    O(epsilon) Tikhonov residual (~1e-4 with the default epsilon), still
+    Exactly zero for most losses; AWI/Deconvolution leave a small
+    residual from the stabiliser (below 1e-3 with the defaults), still
     far below the 0.1 bound. This is the invariant that the raw soft-DTW
     (which returned -1.70 at x==x) violated.
     """

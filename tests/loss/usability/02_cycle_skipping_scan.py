@@ -93,7 +93,7 @@ SCAN_LOSSES = {
     "GlobalCorrelationLoss": lambda dt: sl.GlobalCorrelationLoss(),
     "TraceNormalizedL2Loss": lambda dt: sl.TraceNormalizedL2Loss(),
     "CrossCorrelationTraveltimeLoss":
-        lambda dt: sl.CrossCorrelationTraveltimeLoss(dt=dt, power=2.0, sigma=80.0),
+        lambda dt: sl.CrossCorrelationTraveltimeLoss(pick="soft", dt=dt, power=2.0, sigma=80.0),
     "EnvelopeLoss_p2":      lambda dt: sl.EnvelopeLoss(p=2),
     "EnvelopeLoss_log":     lambda dt: sl.EnvelopeLoss(log=True),
     "EnvelopeLoss_sq":      lambda dt: sl.EnvelopeLoss(squared=True),
@@ -101,23 +101,25 @@ SCAN_LOSSES = {
     "ExponentiatedPhaseLoss": lambda dt: sl.ExponentiatedPhaseLoss(),
     "EnvelopePhaseLoss":      lambda dt: sl.EnvelopePhaseLoss(alpha=0.5),
     "TimeFrequencyPhaseLoss": lambda dt: sl.TimeFrequencyPhaseLoss(
-        alpha=0.5, n_fft=128, hop_length=32),
+        phase_measure="cosine", weight="amplitude", transform_scale="none", alpha=0.5, n_fft=128, hop_length=32),
     "FrequencyDomainL2Loss":  lambda dt: sl.FrequencyDomainL2Loss(),
     "FrequencyPhaseLoss":     lambda dt: sl.FrequencyPhaseLoss(),
     "FrequencyAmplitudeLoss": lambda dt: sl.FrequencyAmplitudeLoss(),
     "LogarithmicShinMinLoss": lambda dt: sl.LogarithmicShinMinLoss(),
-    "LaplaceL2Loss":          lambda dt: sl.LaplaceL2Loss(s=5.0, dt=dt),
-    "AWILoss":              lambda dt: sl.AWILoss(dt=dt, epsilon=1e-3),
+    "LaplaceL2Loss":          lambda dt: sl.DampedL2Loss(s=5.0, dt=dt),
+    "AWILoss":              lambda dt: sl.AWILoss(direction="syn", solver="spectral", dt=dt, epsilon=1e-3),
     "DeconvolutionLoss":    lambda dt: sl.DeconvolutionLoss(dt=dt, epsilon=1e-3),
-    "OTMFLoss_2":           lambda dt: sl.OTMFLoss(dt=dt, epsilon=1e-3, order=2),
-    "OTMFLoss_1":           lambda dt: sl.OTMFLoss(dt=dt, epsilon=1e-3, order=1),
+    "OTMFLoss_2":           lambda dt: sl.OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=1e-3, order=2),
+    "OTMFLoss_1":           lambda dt: sl.OTMFLoss(direction="syn", target="delta", dt=dt, epsilon=1e-3, order=1),
     "NIMLoss":              lambda dt: sl.NIMLoss(positive="square", dt=dt),
     "JensenShannonLoss":    lambda dt: sl.JensenShannonLoss(positive="square"),
     "Wasserstein1Loss":     lambda dt: sl.Wasserstein1Loss(positive="linear", dt=dt),
     "Wasserstein2Loss":     lambda dt: sl.Wasserstein2Loss(
         positive="linear", dt=dt, n_quantiles=128),
+    # epsilon is relative to the squared trace duration: 4e-4 s^2 on the
+    # 512-sample traces of scan_loss; 50 sweeps as in the original runs.
     "SinkhornLoss":         lambda dt: sl.SinkhornLoss(
-        positive="linear", dt=dt, epsilon=4e-4, n_iter=50),
+        positive="linear", dt=dt, epsilon=4e-4 / (511 * dt) ** 2, max_iter=50),
     "LocalSimilarityLoss":  lambda dt: sl.LocalSimilarityLoss(sigma_samples=8.0),
     # Soft-DTW and GSOT only with shorter trace
     "SoftDTWLoss":          lambda dt: sl.SoftDTWLoss(gamma=1.0),

@@ -24,7 +24,7 @@ prebuilt CUDA cores. Optional extras: `sweepx[segy]`, `[hdf5]`, `[animate]`,
 | Module | What it does | Docs |
 |---|---|---|
 | `sweepx.io` | Seismic I/O — SEG-Y, acquisition geometry, data and model plans. | [IO](https://sweepx.deepwave.group/io/) |
-| `sweepx.loss` | Misfit functions for FWI — two dozen, from L2 to optimal transport. | [Loss](https://sweepx.deepwave.group/loss/) |
+| `sweepx.loss` | Misfit functions for FWI — about fifty, from L2 to optimal transport. | [Loss](https://sweepx.deepwave.group/loss/) |
 | `sweepx.nn` | Neural reparameterizations and priors — INR / hash / SIREN encoders, TV and diffusion priors. | [NN](https://sweepx.deepwave.group/nn/) |
 | `sweepx.opt` | FWI optimizers — L-BFGS, truncated Newton / Gauss-Newton, Adam, Shampoo / SOAP, preconditioners and bound parameterizations. | [Opt](https://sweepx.deepwave.group/opt/) |
 | `sweepx.tasks` | Production **FWI / LSRTM / RTM runner** — typed YAML task specs, a CLI, multi-GPU runs, field-data pipelines, preprocessing and plotting. | [Tasks](https://sweepx.deepwave.group/tasks/) |

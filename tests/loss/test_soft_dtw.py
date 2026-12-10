@@ -96,3 +96,38 @@ def test_functional_alias():
     a = SoftDTWLoss(gamma=0.3)(s, o)
     b = soft_dtw_loss(s, o, gamma=0.3)
     assert torch.allclose(a, b, rtol=1e-6, atol=1e-9)
+
+
+def _soft_dtw_reference(D, gamma):
+    """Cell-by-cell recursion of Cuturi & Blondel (2017), algorithm 1, kept in
+    the autograd graph (one tensor per cell)."""
+    n, m = D.shape
+    inf = torch.tensor(float("inf"), dtype=D.dtype)
+    r = [[inf] * (m + 1) for _ in range(n + 1)]
+    r[0][0] = torch.tensor(0.0, dtype=D.dtype)
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            z = torch.stack([-r[i - 1][j - 1], -r[i - 1][j], -r[i][j - 1]]) / gamma
+            r[i][j] = D[i - 1, j - 1] - gamma * torch.logsumexp(z, dim=0)
+    return r[n][m]
+
+
+def test_backward_recursion_matches_autograd_and_finite_differences():
+    """Gradient of algorithm 2 (expected alignment matrix) against automatic
+    differentiation through algorithm 1 and against finite differences."""
+    from sweepx.loss.soft_dtw import _soft_dtw_forward
+
+    g = torch.Generator().manual_seed(3)
+    for gamma in (0.05, 1.0, 20.0):
+        x = torch.randn(7, generator=g, dtype=torch.float64)
+        y = torch.randn(9, generator=g, dtype=torch.float64)
+        D = ((x[:, None] - y[None, :]) ** 2).requires_grad_(True)
+        value = _soft_dtw_forward(D[None], gamma)[0]
+        (E,) = torch.autograd.grad(value, D)
+        D_ref = D.detach().clone().requires_grad_(True)
+        ref = _soft_dtw_reference(D_ref, gamma)
+        (E_ref,) = torch.autograd.grad(ref, D_ref)
+        assert torch.allclose(value, ref, rtol=1e-13, atol=0.0)
+        assert torch.allclose(E, E_ref, rtol=1e-10, atol=1e-13)
+    D = torch.rand(2, 5, 6, generator=g, dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(lambda d: _soft_dtw_forward(d, 0.3), (D,))

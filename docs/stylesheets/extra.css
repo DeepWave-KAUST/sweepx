@@ -1036,6 +1036,11 @@
 [data-sweep-d] .md-typeset mjx-container {
   font-size: 1.05em;
 }
+/* katex.min.css sets .katex to 1.21em, so inline math came out about 1.27x
+   the body text.  Inline math (Markdown pages and notebook cells alike) is
+   set to 1.09x here; display math keeps its size. */
+[data-sweep-d] .md-typeset span.arithmatex { font-size: 1em; }
+[data-sweep-d] .md-typeset :not(.katex-display) > .katex { font-size: 1.09em; }
 [data-sweep-d] .md-typeset div.arithmatex {
   background: var(--sw-card);
   border-radius: 14px;

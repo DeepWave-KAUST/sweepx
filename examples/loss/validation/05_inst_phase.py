@@ -6,8 +6,8 @@ Recipe:
   Demonstrate that φ jumps at zero-crossings (this is what motivates
   the wrapped-difference formula in the source).
 * Panel (b): wrapped phase difference  Δφ = atan2(sin(φ_s-φ_o),
-  cos(φ_s-φ_o)).  Overlay the envelope weight w(t) = E_o / max E_o that
-  the source code multiplies it by (`envelope_weight=True` default).
+  cos(φ_s-φ_o)).  Overlay the envelope weight w(t) = E_o / max E_o of
+  the option `envelope_weight=True` (off by default, as in Bozdağ 2011).
 * Panel (c): adjoint sources for `InstantaneousPhaseLoss` and
   `EnvelopePhaseLoss` (α = 0.5).
 * Panel (d): basin scan — inst-phase basin is narrow (it is just a
@@ -73,8 +73,8 @@ def run() -> dict:
 
     # (b) wrapped phase residual + envelope weight
     ax = axes[0, 1]
-    ax.plot(t, dphi, color="C3", lw=1.2, label="Δφ = wrap(φ_s − φ_o)")
-    ax.plot(t, w * dphi, color="C2", lw=1.4, label="w · Δφ (what enters the loss)")
+    ax.plot(t, dphi, color="C3", lw=1.2, label="Δφ = wrap(φ_s − φ_o) (default)")
+    ax.plot(t, w * dphi, color="C2", lw=1.4, label="w · Δφ (envelope_weight=True)")
     ax.plot(t, w, color="k", lw=0.7, alpha=0.6, label="w = E_o / max E_o")
     ax.axhline(0, color="k", lw=0.4)
     ax.set_xlim(0.20, 0.45)

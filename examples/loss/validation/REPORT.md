@@ -1,5 +1,16 @@
 # `sweepx.loss` 公式级验证报告（19 张图覆盖全部 25 个 loss）
 
+> **2026-12 补充**：本报告是 2026-05-28 对当时 25 个类的检查，下文的数字和
+> 结论都是那时的。之后逐条对照原文公式，改正了其中几处与原文不符的实现，
+> 并把多个默认值改成论文的形式：`InstantaneousPhaseLoss` 和
+> `FrequencyPhaseLoss` 默认不加权，`CrossCorrelationTraveltimeLoss` 默认取
+> 相关峰，`SinkhornLoss` 的 `epsilon` 改为相对迹长平方、`n_iter` 换成
+> `max_iter` 和 `tol`，AWI、OTMF、反卷积和时频相位也改成论文形式；原来的
+> `LaplaceL2Loss` 改名 `DampedL2Loss`，Shin-Cha 的对数 Laplace 误差是
+> `LaplaceLogLoss`。脚本已按新接口更新，可以照常运行，05 和 08 两张图在新
+> 默认值下与下文描述不同。逐式核对见 `tests/loss/test_paper_eqs_*.py`，
+> 论文图的复现见文档 Loss > Paper figures。
+>
 > 测试日期：2026-05-28
 > 测试代码：`examples/loss/validation/`
 > 测试目的：与 `tests/loss/usability/` 的"FWI 收敛性"评估互补 ——
@@ -24,7 +35,7 @@
 ```bash
 conda activate ifwitorch
 cd examples/loss/validation
-python run_all.py            # 跑全部 19 个脚本，约 1.5 min（Sinkhorn 18 s + SoftDTW 70 s）
+python run_all.py            # 跑全部 19 个脚本，约 1 min（其中 Sinkhorn 约 40 s）
 python run_all.py --only 04  # 只跑 envelope
 ```
 
@@ -97,7 +108,7 @@ eq. 9 的 J_nL2 ≡ J_NCC + const 等价性。
 
 参考：
 * Luo & Schuster (1991). *Wave-equation travel-time inversion.* Geophysics 56 (5), 645-653. doi:10.1190/1.1443081.
-* van Leeuwen & Mulder (2010). *A correlation-based misfit criterion for wave-equation traveltime tomography.* Geophys. J. Int. 182 (3), 1383-1394. doi:10.1111/j.1365-246X.2010.04681.x — 我们当前实现的 power-weighted centroid 出处。
+* van Leeuwen & Mulder (2010). *A correlation-based misfit criterion for wave-equation traveltime tomography.* Geophys. J. Int. 182 (3), 1383-1394. doi:10.1111/j.1365-246X.2010.04681.x — `pick="soft"`（power-weighted centroid，本脚本用的形式）的出处；默认 `pick="peak"` 取相关峰（Luo-Schuster 1991）。
 * Marquering, Dahlen & Nolet (1999). *Three-dimensional sensitivity kernels for finite-frequency traveltimes.* Geophys. J. Int. 137 (3), 805-815. doi:10.1046/j.1365-246x.1999.00837.x.
 * Wang, S., Song, P., Tan, J., Xia, D., Zhao, B. & Mao, S. (2024). *Differentiable Traveltime Misfit for Wave-Equation Tomography.* 85th EAGE Annual Conference & Exhibition, Oslo, Norway, Expanded Abstracts. doi:10.3997/2214-4609.202410170 — 同族的 softmax-of-cross-correlation 变体（eq. (4)：`prob(τ) = exp(cc)/Σ exp(cc_i)`；eq. (5)：`τ* = Σ_i prob_i · i`）；与我们 `power=2` 的差别只是把"非负幂次加权"换成"softmax 加权"。设 `CrossCorrelationTraveltimeLoss(power=...)` 极大时也会塌成 argmax，与 softmax 在 τ* 上数值接近。
 
@@ -127,7 +138,8 @@ eq. 9 的 J_nL2 ≡ J_NCC + const 等价性。
 覆盖：`InstantaneousPhaseLoss`, `EnvelopePhaseLoss`。
 
 **实验**：(a) φ(t) = atan2(H[d], d) 在 syn 与 obs 上叠画；(b) 包裹
-相位残差 Δφ 与包络权重 w = E_o/max E_o（loss 真正使用的量）；(c) 两个
+相位残差 Δφ 与包络权重 w = E_o/max E_o（`envelope_weight=True` 时使用；默认
+不加权，与 Bozdağ 2011 一致）；(c) 两个
 loss 的伴随源；(d) 不同 α 混合系数下的吸引域。
 
 ![](figs/05_inst_phase.png)
@@ -181,7 +193,7 @@ fig. 1）；(b) per-sample 距离 $|\tilde s - \tilde d|^2/2$；(c) 伴随源
 ## E. 频率 / Laplace 域
 
 覆盖：`FrequencyDomainL2Loss`, `FrequencyAmplitudeLoss`,
-`FrequencyPhaseLoss`, `LogarithmicShinMinLoss`, `LaplaceL2Loss`。
+`FrequencyPhaseLoss`, `LogarithmicShinMinLoss`, `DampedL2Loss`。
 
 **实验**：(a) rFFT 幅度谱 |D_s|, |D_o|；(b) 4 种频域 misfit 的 per-frequency
 积分内核；(c) 三个不同 Laplace 阻尼率 s 下的有效残差；(d) 全部 5 个
@@ -196,8 +208,8 @@ loss + "FreqL2 限制到低频 (0, 0.6 fc)" 的吸引域扫描。
   Shin-Min 2006 eq. 13 的振幅 / 相位**解耦**性质。
 * 限制 FreqL2 到 (0, 0.6 fc) 后吸引域明显加宽 —— Bunks 1995 多尺度策略的
   可视化证据。
-* LaplaceL2 是"time-domain damped L2"（不是 Shin-Cha 2008 原文的 log
-  Laplace），与代码 docstring 自洽；在 usability REPORT §6.3 已有说明。
+* `DampedL2Loss`（原名 `LaplaceL2Loss`，旧名保留为弃用别名）是时间域阻尼
+  L2；Shin-Cha 2008 原文的对数 Laplace 误差是 `LaplaceLogLoss`。
 
 参考：Pratt-Shin-Hicks 1998; Shin-Min 2006; Bednar-Shin-Pyun 2007;
 Shin-Cha 2008; Bunks et al. 1995.
@@ -312,8 +324,8 @@ Engquist-Froese-Yang 2016 thm. 2.1 一致），linear 在原点退化。
 
 **实验**（用 nt=192 控制 O(nt²)）：(a) p, q 密度；(b) 代价矩阵 C = (t_i−t_j)²；
 (c) 用同一套 log-domain Sinkhorn 迭代（与 loss 一致的 Schmitzer 2019 算法）
-提取的传输计划 Π，对数尺度热图；(d) ε ∈ {1e-2, 1e-3} × {debiased, raw}
-的吸引域扫描。
+提取的传输计划 Π，对数尺度热图；(d) ε ∈ {1e-2, 1e-3} s² × {debiased, raw}
+的吸引域扫描（loss 的 `epsilon` 相对迹长平方，脚本按 ε/T² 换算，T = (nt−1)·dt）。
 
 ![](figs/16_sinkhorn.png)
 
@@ -392,7 +404,7 @@ divergence=True (Blondel 2020) 与 divergence=False (原始 Cuturi-Blondel)；
 | B. correlation | NCC, nL2 | 02 | α-invariance 至 machine ε；J_nL2 ≡ J_NCC + const 数值核验 |
 | C. traveltime | CCT | 03 | c(τ) 峰值 = +tau0；loss = ½τ² 数值精确 |
 | D. envelope / phase | EnvL × 4, IP, EP, ExpP, TFP（8） | 04, 05, 06, 07 | Envelope 4 变种 / EP 单位圆 / TF α-mix 全部复现论文图 |
-| E. frequency / Laplace | FL2, FAmp, FPhase, LogSM, LapL2（5） | 08 | 振幅几乎不变，相位承载 τ；多尺度低频盆地加宽 |
+| E. frequency / Laplace | FL2, FAmp, FPhase, LogSM, DampedL2（5） | 08 | 振幅几乎不变，相位承载 τ；多尺度低频盆地加宽 |
 | F. Wiener filter | AWI, Decon (×2), OTMF (×2)（5） | 09, 10, 11 | Wiener / Ψ 都是 δ-at-+tau0；盆地 ~τ² 凸 |
 | G. density divergence | NIM, JSD | 12, 13 | NIM 单调；JSD(x,x)=0、上界 log 2 都满足 |
 | H. OT | W1, W2, Sinkhorn, GSOT | 14, 15, 16, 17 | W1='square'/'abs' 全程单调、'linear' 退化；Sinkhorn 传输计划在 +τ 对角；GSOT σ* 合法置换 |

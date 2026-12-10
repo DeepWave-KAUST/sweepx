@@ -88,7 +88,7 @@ def run() -> dict:
 
     # (c) adjoint
     ax = axes[1, 0]
-    g = adjoint(TimeFrequencyPhaseLoss(reduction="sum"),
+    g = adjoint(TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude", transform_scale="none", reduction="sum"),
                 syn.detach().clone().requires_grad_(True), obs)
     ax.plot(t, syn_np / np.abs(syn_np).max(), color="k", lw=0.6, alpha=0.5,
             label="syn (norm.)")
@@ -105,9 +105,9 @@ def run() -> dict:
     half_T = 1.0 / (2.0 * fc)
     tau_grid = np.linspace(-4 * half_T, 4 * half_T, 81)
     for label, loss_fn, color in [
-        ("alpha=0.0 (env only)", TimeFrequencyPhaseLoss(alpha=0.0, reduction="sum"), "C0"),
-        ("alpha=0.5",            TimeFrequencyPhaseLoss(alpha=0.5, reduction="sum"), "C2"),
-        ("alpha=1.0 (phase only)", TimeFrequencyPhaseLoss(alpha=1.0, reduction="sum"), "C3"),
+        ("alpha=0.0 (env only)", TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude", transform_scale="none", alpha=0.0, reduction="sum"), "C0"),
+        ("alpha=0.5",            TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude", transform_scale="none", alpha=0.5, reduction="sum"), "C2"),
+        ("alpha=1.0 (phase only)", TimeFrequencyPhaseLoss(phase_measure="cosine", weight="amplitude", transform_scale="none", alpha=1.0, reduction="sum"), "C3"),
     ]:
         vals = scan_shift(loss_fn, syn_np, dt, tau_grid)
         v = (vals - vals.min()) / (vals.max() - vals.min() + 1e-30)

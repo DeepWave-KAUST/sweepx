@@ -1,26 +1,70 @@
-"""Student's-t negative-log-likelihood misfit (Aravkin et al. 2011).
+"""Student's t misfit of Aravkin, van Leeuwen & Herrmann (2011).
 
-For residual :math:`r = d_{\\mathrm{syn}} - d_{\\mathrm{obs}}` modelled as
-Student's-t with :math:`\\nu` degrees of freedom and scale :math:`\\sigma`,
-the negative log-likelihood up to a data-independent constant is
+For the residual :math:`r = d_{\\mathrm{syn}} - d_{\\mathrm{obs}}`, degrees of
+freedom :math:`\\nu` and scale :math:`\\sigma` the sample misfit is
 
 .. math::
 
     \\rho^{\\nu,\\sigma}(r) \\;=\\; \\tfrac{\\nu+1}{2}\\,
         \\log\\!\\Bigl(1 + \\tfrac{1}{\\nu}(r/\\sigma)^2\\Bigr).
 
+The objective of the paper is
+
+.. math::
+
+    \\phi_T(m) = \\frac{s + l}{2} \\sum_i \\log\\bigl(s + r_i^2\\bigr)
+    \\quad\\text{(Aravkin et al. 2011, eq. 7)}
+
+with :math:`l = 1` and :math:`s` the degrees of freedom.  For
+:math:`\\sigma = 1` and :math:`\\nu = s`,
+:math:`\\sum_i \\rho^{\\nu,1}(r_i) = \\phi_T - \\tfrac{\\nu+1}{2} N \\log\\nu`
+for :math:`N` samples, so the two have the same gradient.  Aravkin et al.
+(2013, eq. 7.1) write the penalty as :math:`\\log(1 + x^2/\\nu)`;
+:math:`\\rho^{\\nu,1}` is :math:`(\\nu+1)/2` times that.
+
+The derivative with respect to the residual is
+:math:`(\\nu+1)\\,r / (\\nu\\sigma^2 + r^2)`.  It tends to zero for
+:math:`|r| \\to \\infty`.
+
 Limits:
 
-* :math:`\\nu = 1`  → Cauchy/Lorentzian (up to a known overall factor).
-* :math:`\\nu \\to \\infty`  → Gaussian / L2 (up to a known overall factor).
+* :math:`\\nu = 1`: :math:`\\rho = \\log(1 + (r/\\sigma)^2)`, which is
+  :math:`2/\\sigma^2` times ``CauchyLoss(c=sigma)``.
+* :math:`\\nu \\to \\infty`: :math:`\\rho \\to r^2 / (2\\sigma^2)`, which is
+  ``L2Loss(half=True)`` divided by :math:`\\sigma^2`.
+
+Differences from the paper
+--------------------------
+* The value differs from Aravkin et al. (2011, eq. 7) by the constant
+  :math:`\\tfrac{\\nu+1}{2}\\log\\nu` per sample (:math:`\\sigma = 1`).  The
+  gradient is that of eq. 7.
+* The scale ``sigma`` is not part of eq. 7, which has unit scale.  It is the
+  scale of the standard Student's t density; ``sigma = 1`` gives eq. 7.
+  ``sigma`` is a constant and is not estimated from the data.  When all
+  residuals are much smaller than :math:`\\sqrt{\\nu}\\,\\sigma` the loss is
+  :math:`(\\nu+1)/(2\\nu\\sigma^2)\\, r^2`, a scaled L2 misfit.
+* The default is ``nu = 1``.  Aravkin et al. (2011, p. 2) take the degrees of
+  freedom small, "for example 2 or 3".
+* The gradient printed as eq. 9 of Aravkin et al. (2011) has the factor
+  :math:`(s+l)/2`.  The derivative of eq. 7, which automatic differentiation
+  returns here, has the factor :math:`s + l`.
+* The default ``reduction="mean"`` divides the sum by the number of samples
+  (by the sum of the mask when a mask is given); eq. 7 is a sum.
+* ``full_nll=True`` adds the normalisation constant of the Student's t
+  density, :math:`\\log\\Gamma(\\nu/2) - \\log\\Gamma((\\nu+1)/2)
+  + \\tfrac{1}{2}\\log(\\nu\\pi) + \\log\\sigma`, to every sample.  This
+  constant is not in eq. 7.
+
+Equation numbers of Aravkin et al. (2011) follow the SLIM author version;
+those of Aravkin et al. (2013) follow the arXiv version (arXiv:1211.3724).
 
 References
 ----------
-* Aravkin, A. Y., van Leeuwen, T. & Herrmann, F. J. (2011). *Robust FWI
-  using Student-t distribution.*  SEG Technical Program Expanded Abstracts,
-  pp. 2669-2673.  doi:10.1190/1.3627747
-* Aravkin, A., Burke, J. V. & Friedlander, M. P. (2013). *Variational
-  properties of value functions.* SIAM J. Optim. 23 (3), 1689-1717.
+* Aravkin, A., van Leeuwen, T. & Herrmann, F. (2011). *Robust full-waveform
+  inversion using the Student's t-distribution.* SEG Technical Program
+  Expanded Abstracts, 2669-2673. doi:10.1190/1.3627747
+* Aravkin, A. Y., Burke, J. V. & Friedlander, M. P. (2013). *Variational
+  properties of value functions.* **SIAM J. Optim.** 23 (3), 1689-1717.
   doi:10.1137/120899157
 """
 
@@ -34,19 +78,23 @@ from .base import BaseFWILoss
 
 
 class StudentTLoss(BaseFWILoss):
-    """Student's-t negative-log-likelihood FWI misfit.
+    """Student's t misfit (Aravkin et al. 2011, eq. 7, up to an additive constant).
 
     Parameters
     ----------
     nu
-        Degrees of freedom (``nu > 0``).  ``nu = 1`` reproduces Cauchy.
-        ``nu -> infinity`` reproduces Gaussian / L2.
+        Degrees of freedom :math:`s` of eq. 7 (``nu > 0``).  ``nu = 1`` gives
+        the Cauchy misfit times :math:`2/\\sigma^2`; ``nu -> infinity`` gives
+        the L2 misfit divided by :math:`\\sigma^2`.
     sigma
-        Scale parameter (``sigma > 0``).
+        Scale (``sigma > 0``), in data units.  Eq. 7 corresponds to
+        ``sigma = 1``.
     full_nll
-        If ``True`` include the data-independent normalisation constants of
-        the Student-t log-density.  Default is ``False`` (the
-        residual-dependent part only — this is what enters the FWI gradient).
+        If ``True`` add the normalisation constant of the Student's t
+        density to every sample.  Default ``False``; the constant does not
+        change the gradient.
+    reduction, mask
+        See :class:`BaseFWILoss`.
     """
 
     def __init__(
@@ -70,6 +118,7 @@ class StudentTLoss(BaseFWILoss):
         r = syn - obs
         nu, sigma = self.nu, self.sigma
         u = (r / sigma) ** 2
+        # Aravkin 2011, eq. 7 minus (nu + 1)/2 * log(nu), with scale sigma
         rho = 0.5 * (nu + 1.0) * torch.log1p(u / nu)
         if self.full_nll:
             # -log p(r) = rho(r) + const, where the constant is

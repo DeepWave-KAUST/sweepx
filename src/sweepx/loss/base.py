@@ -94,8 +94,15 @@ class BaseFWILoss(nn.Module):
         How to reduce the elementwise misfit to a scalar.  One of ``"mean"``,
         ``"sum"`` or ``"none"`` (return the un-reduced tensor).
     mask
-        Optional float / bool tensor broadcastable to the inputs.  Elements
-        where the mask is ``0`` / ``False`` are excluded from the reduction.
+        Optional float / bool tensor broadcastable to the inputs, in their
+        own layout or in the canonical layout.  For sample-wise losses,
+        elements where the mask is ``0`` / ``False`` are excluded from the
+        reduction, and ``"mean"`` divides by the sum of the mask broadcast to
+        the inputs.  For losses that act on whole traces (correlation,
+        matching filter, optimal transport, frequency domain, ...) the mask is
+        applied as a mute to both ``syn`` and ``obs`` before the misfit is
+        evaluated, and a trace whose mask is zero everywhere is left out of
+        the reduction.
     """
 
     def __init__(
@@ -136,12 +143,42 @@ class BaseFWILoss(nn.Module):
             )
 
         misfit = self._pointwise(syn_c, obs_c)
-        return self._reduce(misfit)
+        mask = None
+        if self.mask is not None:
+            mask = self._canonical_mask(tuple(syn.shape), misfit)
+        return self._reduce(misfit, mask)
 
     # -- helpers -------------------------------------------------------------
-    def _reduce(self, misfit: torch.Tensor) -> torch.Tensor:
-        if self.mask is not None:
-            mask = self.mask.to(misfit.dtype).to(misfit.device)
+    def _canonical_mask(
+        self, input_shape: Tuple[int, ...], like: torch.Tensor
+    ) -> torch.Tensor:
+        """Return ``mask`` broadcast to the canonical tensor ``like``.
+
+        ``input_shape`` is the shape of ``syn`` as passed to ``forward``.  A
+        mask with no more dimensions than the inputs is broadcast to the
+        inputs in their own layout and then put in the canonical layout; a
+        mask with more dimensions is taken to be in the canonical layout.
+        """
+        mask = self.mask.to(dtype=like.dtype, device=like.device)
+        if mask.ndim <= len(input_shape):
+            mask, _ = to_canonical(torch.broadcast_to(mask, input_shape))
+        return torch.broadcast_to(mask, like.shape)
+
+    def _reduce(
+        self, misfit: torch.Tensor, mask: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        """Apply ``reduction`` to the canonical element-wise ``misfit``.
+
+        ``mask`` is the mask in the canonical layout (see
+        :meth:`_canonical_mask`).  When it is not given, ``self.mask`` must
+        broadcast against the canonical ``misfit``.
+        """
+        if mask is None and self.mask is not None:
+            mask = torch.broadcast_to(
+                self.mask.to(dtype=misfit.dtype, device=misfit.device),
+                misfit.shape,
+            )
+        if mask is not None:
             misfit = misfit * mask
             if self.reduction == "mean":
                 denom = mask.sum().clamp(min=1.0)
@@ -154,6 +191,62 @@ class BaseFWILoss(nn.Module):
         if self.reduction == "sum":
             return misfit.sum()
         return misfit
+
+    def _mute(
+        self, syn: torch.Tensor, obs: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+        """Canonicalise, check shapes and apply ``mask`` as a mute.
+
+        Returns the canonical ``syn`` and ``obs`` (multiplied by the mask when
+        one was given) and ``keep``, a bool tensor of shape ``(ns, nr, nc)``
+        that is ``False`` for traces whose mask is zero everywhere, or
+        ``None`` without a mask.
+        """
+        syn_c, _ = to_canonical(syn)
+        obs_c, _ = to_canonical(obs)
+        if syn_c.shape != obs_c.shape:
+            raise ValueError(
+                f"shape mismatch: syn={tuple(syn.shape)} obs={tuple(obs.shape)}"
+            )
+        if self.mask is None:
+            return syn_c, obs_c, None
+        mask = self._canonical_mask(tuple(syn.shape), syn_c)
+        keep = (mask != 0).any(dim=-3)
+        return syn_c * mask, obs_c * mask, keep
+
+    def _live_traces(
+        self, syn: torch.Tensor, obs: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor], int]:
+        """Muted traces as ``(M, nt)`` rows, fully masked traces removed.
+
+        Returns ``(syn_rows, obs_rows, index, n_traces)``; ``index`` holds the
+        positions of the kept rows among the ``n_traces`` flattened traces and
+        is ``None`` when nothing was removed.  Pass ``index`` and ``n_traces``
+        to :meth:`_reduce_traces`.
+        """
+        syn_c, obs_c, keep = self._mute(syn, obs)
+        s, _ = flatten_traces(syn_c)
+        o, _ = flatten_traces(obs_c)
+        n = s.shape[0]
+        if keep is None or bool(keep.all()):
+            return s, o, None, n
+        index = keep.reshape(-1).nonzero(as_tuple=True)[0]
+        return s.index_select(0, index), o.index_select(0, index), index, n
+
+    def _reduce_traces(
+        self, per_trace: torch.Tensor, index: Optional[torch.Tensor], n: int
+    ) -> torch.Tensor:
+        """Reduce a tensor whose first axis runs over the kept traces."""
+        if self.reduction == "sum":
+            return per_trace.sum()
+        if self.reduction == "mean":
+            if per_trace.numel() == 0:
+                return per_trace.sum()
+            return per_trace.mean()
+        if index is None:
+            return per_trace
+        full = per_trace.new_zeros((n,) + tuple(per_trace.shape[1:]))
+        return full.index_copy(0, index, per_trace)
 
     def extra_repr(self) -> str:  # pragma: no cover - cosmetic
         return f"reduction={self.reduction!r}"
