@@ -495,6 +495,8 @@ markdown_extensions:
 # that cached the old copy.
 hooks:
   - hooks/asset_versions.py
+  # Single-token inline code in tables never wraps (see extra.css, TABLES).
+  - hooks/table_code.py
 
 # KaTeX is vendored (the npm 0.16.9 dist files, woff2 fonts only) rather than
 # left to the privacy plugin: katex.min.css loads its fonts by relative URL,
