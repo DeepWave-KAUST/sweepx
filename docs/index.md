@@ -83,6 +83,56 @@ hide:
 </div>
 </section>
 
+<!-- Roadmap: release history (left) and work in progress (right).
+     Update both columns at each release. Only list engineering work here;
+     unpublished research methods stay off until their preprint is out. -->
+<section class="sweep-road">
+<div class="sweep-new__eyebrow">ROADMAP</div>
+<h2 class="sweep-new__title">Released, and coming next.</h2>
+<div class="sweep-road__grid">
+  <div class="sweep-road__col">
+    <div class="sweep-road__hd">Released</div>
+    <ol class="sweep-road__line">
+      <li><span class="sweep-road__date">Dec 2026</span><div><div class="sweep-road__what">Symbolic PDEs, CPU core, Apple silicon, MCP agent</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.7</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.2</span></div></div></li>
+      <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">Spectral elements, poroelastic waves, elastic Born</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.6</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.1</span></div></div></li>
+      <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">One toolkit package and <code>sweepx.opt</code></div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.0</span></div></div></li>
+      <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">Velocity gradient for RWI</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.5</span></div></div></li>
+      <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">Visco-elastic waves with Qp and Qs</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.3</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.3.3</span></div></div></li>
+      <li><span class="sweep-road__date">Sep 2026</span><div><div class="sweep-road__what">Prebuilt CUDA cores</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.0</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.3.0</span></div></div></li>
+      <li><span class="sweep-road__date">Aug 2026</span><div><div class="sweep-road__what">Multi-GPU domain decomposition</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.2.0</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.2.0</span></div></div></li>
+      <li><span class="sweep-road__date">Jul 2026</span><div><div class="sweep-road__what">First release</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.1.0</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.1.0</span></div></div></li>
+    </ol>
+    <div class="sweep-road__more">Release notes <a href="https://github.com/DeepWave-KAUST/sweep/releases" target="_blank" rel="noopener">sweep-solver</a> <a href="https://github.com/DeepWave-KAUST/sweepx/releases" target="_blank" rel="noopener">sweepx</a></div>
+  </div>
+  <div class="sweep-road__col">
+    <div class="sweep-road__hd">In the works</div>
+    <div class="sweep-road__group sweep-road__group--merged">
+      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>Next release<span class="sweep-road__n">1</span></div>
+      <ul class="sweep-road__todo">
+        <li><div class="sweep-road__name">Loss functions checked against their papers</div><div class="sweep-road__desc">Merged into sweepx; ships with the next release.</div></li>
+      </ul>
+    </div>
+    <div class="sweep-road__group sweep-road__group--wip">
+      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>In progress<span class="sweep-road__n">5</span></div>
+      <ul class="sweep-road__todo">
+        <li><div class="sweep-road__name">Whole-Earth wave propagation</div><div class="sweep-road__desc">Cubed-sphere spectral elements with adjoints, checked against SPECFEM3D_GLOBE.</div></li>
+        <li><div class="sweep-road__name">Graded spectral-element meshes</div><div class="sweep-road__desc">Doubling layers that coarsen the mesh with depth.</div></li>
+        <li><div class="sweep-road__name">SPECFEM2D examples as they are</div><div class="sweep-road__desc"><code>PropSEM.from_mesh</code> reads the mesh; traces match to round-off.</div></li>
+        <li><div class="sweep-road__name">Check a task before it runs</div><div class="sweep-road__desc"><code>sweepx tasks validate</code> with the exact stability limit.</div></li>
+        <li><div class="sweep-road__name">Windows builds of the CUDA core</div></li>
+      </ul>
+    </div>
+    <div class="sweep-road__group sweep-road__group--plan">
+      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>Planned<span class="sweep-road__n">2</span></div>
+      <ul class="sweep-road__todo">
+        <li><div class="sweep-road__name"><code>sweepx.tomo</code></div><div class="sweep-road__desc">Eikonal traveltime tomography with SIRT and FATT.</div></li>
+        <li><div class="sweep-road__name">FWI methods library and benchmark</div></li>
+      </ul>
+    </div>
+  </div>
+</div>
+</section>
+
 <!-- Feedback banner: the one entry point on the home page to the Feedback tab. -->
 <section class="sweep-ask-wrap">
 <a class="sweep-ask" href="feedback/">
