@@ -3116,6 +3116,189 @@ html[data-sweep-d],
   font-size: 0.92em;
 }
 
+/* Roadmap on the home page, under What's new. Left: released versions as a
+   timeline, newest first; each row is the date, what the release brought,
+   and the package versions (sweep-solver and sweepx are numbered
+   separately). Right: work in progress, grouped by status. Both columns are
+   paper cards in the What's new vocabulary. */
+[data-sweep-d] .sweep-road {
+  --sw-road-wip: var(--sw-orange);
+  max-width: 1180px;
+  margin: 0 auto 2.4rem;
+  padding: 0 1.5rem;
+  text-align: center;
+}
+[data-sweep-d] .sweep-road__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-top: 1.4rem;
+  text-align: left;
+}
+@media (max-width: 760px) {
+  [data-sweep-d] .sweep-road__grid { grid-template-columns: 1fr; }
+}
+[data-sweep-d] .sweep-road__col {
+  background: var(--sw-paper);
+  border: 1px solid var(--sw-rule);
+  border-radius: 14px;
+  padding: 1.15rem 1.3rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+}
+[data-sweep-d] .sweep-road__hd {
+  font-family: 'Inter Tight', sans-serif;
+  font-weight: 650;
+  font-size: 0.95rem;
+  letter-spacing: -0.015em;
+  padding-bottom: 0.7rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 1px solid var(--sw-rule);
+}
+[data-sweep-d] .md-typeset .sweep-road__line,
+[data-sweep-d] .md-typeset .sweep-road__todo {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+[data-sweep-d] .md-typeset .sweep-road__line { flex: 1; margin-bottom: 0.6rem; }
+[data-sweep-d] .md-typeset .sweep-road__line li,
+[data-sweep-d] .md-typeset .sweep-road__todo li { margin: 0; }
+
+/* Timeline: date | dot on a rule | text. */
+[data-sweep-d] .md-typeset .sweep-road__line li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4.6rem 1fr;
+  column-gap: 1.3rem;
+  padding-bottom: 0.85rem;
+}
+[data-sweep-d] .md-typeset .sweep-road__line li::before {
+  content: "";
+  position: absolute;
+  left: calc(4.6rem + 0.62rem);
+  top: 0.75em; bottom: -0.3em;
+  width: 1px;
+  background: var(--sw-rule);
+}
+[data-sweep-d] .md-typeset .sweep-road__line li:last-child::before { display: none; }
+[data-sweep-d] .md-typeset .sweep-road__line li::after {
+  content: "";
+  position: absolute;
+  left: calc(4.6rem + 0.42rem);
+  top: 0.5em;
+  width: 0.42rem; height: 0.42rem;
+  border-radius: 50%;
+  background: var(--sw-paper);
+  border: 1.5px solid var(--md-default-fg-color--lighter);
+}
+[data-sweep-d] .md-typeset .sweep-road__line li:first-child::after {
+  background: var(--sw-accent);
+  border-color: var(--sw-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sw-accent) 22%, transparent);
+}
+[data-sweep-d] .sweep-road__date {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem;
+  line-height: 1.9;
+  color: var(--md-default-fg-color--lighter);
+  text-align: right;
+  white-space: nowrap;
+}
+[data-sweep-d] .sweep-road__what {
+  font-size: 0.82rem;
+  font-weight: 550;
+  line-height: 1.4;
+}
+[data-sweep-d] .md-typeset .sweep-road__line li:first-child .sweep-road__what { font-weight: 650; }
+[data-sweep-d] .sweep-road__vers {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.64rem;
+  margin-top: 0.12rem;
+  color: var(--md-default-fg-color--lighter);
+}
+[data-sweep-d] .sweep-road__v { white-space: nowrap; }
+[data-sweep-d] .sweep-road__v--sweepx { color: var(--sw-accent); }
+[data-sweep-d] .sweep-road__sep { margin: 0 0.15rem; }
+
+/* In the works: one block per status, a coloured dot and a count in the
+   group heading, then name + one-line description per item. */
+[data-sweep-d] .sweep-road__group + .sweep-road__group { margin-top: 1.05rem; }
+[data-sweep-d] .sweep-road__gh {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.64rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--md-default-fg-color--light);
+  margin-bottom: 0.45rem;
+}
+[data-sweep-d] .sweep-road__dot {
+  width: 0.45rem; height: 0.45rem;
+  border-radius: 50%;
+  background: var(--md-default-fg-color--lighter);
+}
+[data-sweep-d] .sweep-road__group--merged .sweep-road__dot { background: var(--sw-accent); }
+[data-sweep-d] .sweep-road__group--wip .sweep-road__dot { background: var(--sw-road-wip); }
+[data-sweep-d] .sweep-road__group--plan .sweep-road__dot {
+  background: transparent;
+  border: 1.5px solid var(--md-default-fg-color--lighter);
+}
+[data-sweep-d] .sweep-road__n {
+  font-size: 0.6rem;
+  padding: 0 0.4em;
+  border-radius: 999px;
+  background: var(--sw-rule);
+  color: var(--md-default-fg-color--light);
+  letter-spacing: 0;
+}
+[data-sweep-d] .md-typeset .sweep-road__todo li {
+  padding: 0.4rem 0 0.4rem 0.9rem;
+  border-left: 2px solid var(--sw-rule);
+}
+[data-sweep-d] .sweep-road__group--merged .sweep-road__todo li { border-left-color: var(--sw-accent); }
+[data-sweep-d] .sweep-road__group--wip .sweep-road__todo li { border-left-color: color-mix(in srgb, var(--sw-road-wip) 55%, transparent); }
+[data-sweep-d] .sweep-road__name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+[data-sweep-d] .sweep-road__desc {
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--md-default-fg-color--light);
+  margin-top: 0.08rem;
+}
+[data-sweep-d] .sweep-road__more {
+  font-size: 0.74rem;
+  color: var(--md-default-fg-color--lighter);
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--sw-rule);
+}
+[data-sweep-d] .md-typeset .sweep-road__more a {
+  font-weight: 600;
+  color: var(--sw-accent);
+  margin-left: 0.7rem;
+  white-space: nowrap;
+}
+[data-sweep-d] .md-typeset .sweep-road__more a::after { content: " →"; }
+
+/* Phone: the four newest releases, item names without descriptions. */
+@media (max-width: 520px) {
+  [data-sweep-d] .sweep-road__col { padding: 0.95rem 1rem; }
+  [data-sweep-d] .md-typeset .sweep-road__line li { grid-template-columns: 1fr; padding: 0 0 0.75rem 1.2rem; }
+  [data-sweep-d] .md-typeset .sweep-road__line li::before { left: 0.2rem; top: 0.6em; }
+  [data-sweep-d] .md-typeset .sweep-road__line li::after { left: 0; top: 0.42em; }
+  [data-sweep-d] .sweep-road__date { text-align: left; line-height: 1.5; }
+  [data-sweep-d] .md-typeset .sweep-road__more a:first-of-type { margin-left: 0.5rem; }
+  [data-sweep-d] .md-typeset .sweep-road__line li:nth-child(n+5) { display: none; }
+  [data-sweep-d] .md-typeset .sweep-road__line li:nth-child(4)::before { display: none; }
+  [data-sweep-d] .sweep-road__desc { display: none; }
+  [data-sweep-d] .md-typeset .sweep-road__todo li { padding: 0.28rem 0 0.28rem 0.75rem; }
+}
+
 /* Feedback banner on the home page, under What's new: one line that links to
    the Feedback tab (Giscus comments). Same paper/rule/accent as the cards. */
 [data-sweep-d] .sweep-ask-wrap {
