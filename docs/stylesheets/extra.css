@@ -962,6 +962,21 @@
   border-top: 1px solid var(--sw-rule);
   background: transparent;
 }
+/* Keep inline code in table cells (class names, model keys) whole.
+   Material gives every `.md-typeset code` `word-break: break-word`, which
+   also lets a column shrink to one character, so in a narrow column a name
+   like `ElasticTTISG3D` was split across several lines. With normal breaking
+   a code span wraps only at its own spaces; a table that no longer fits
+   scrolls sideways inside Material's `.md-typeset__scrollwrap`. Spans
+   without spaces (`--self-test`, `1e-6`) would still break after `-` or `/`;
+   hooks/table_code.py marks them `.sw-token` and they do not wrap at all. */
+[data-sweep-d] .md-typeset table:not([class]) code {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+[data-sweep-d] .md-typeset table:not([class]) code.sw-token {
+  white-space: nowrap;
+}
 
 /* ─── 11. MKDOCSTRINGS (auto-API) ─────────────────────────────────────── */
 
