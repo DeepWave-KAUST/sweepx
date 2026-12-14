@@ -1,4 +1,6 @@
 ---
+seo_title: "sweepx: differentiable seismic wave-equation modelling and FWI on GPUs"
+description: sweepx is an open-source Python toolkit for seismic wave-equation modelling, full-waveform inversion (FWI) and imaging on GPUs, built on the differentiable sweep-solver engine. Install with pip install sweepx.
 template: home.html
 hide:
   - navigation
