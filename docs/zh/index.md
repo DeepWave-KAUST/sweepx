@@ -1,5 +1,6 @@
 ---
 title: 中文简介
+seo_title: "sweepx 中文简介：可微分地震波动方程正演与全波形反演工具包"
 description: sweepx 是开源的可微分正演与反演工具包，用于地震波动方程正演、偏移和全波形反演，支持 PyTorch、JAX 和原生 CUDA 后端，模型梯度由自动微分得到。
 template: zh.html
 hide:

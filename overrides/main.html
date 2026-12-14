@@ -8,6 +8,17 @@
    ───────────────────────────────────────────────────────────────── #}
 {% extends "base.html" %}
 
+{#- Search-result title. `seo_title` in a page's front matter (or set by
+    hooks/seo.py for pages imported from other repos) is used as is;
+    everything else keeps Material's "<page> - SWEEPX". -#}
+{% block htmltitle %}
+  {%- if page and page.meta and page.meta.seo_title %}
+    <title>{{ page.meta.seo_title }}</title>
+  {%- else %}
+    {{ super() }}
+  {%- endif %}
+{% endblock %}
+
 {% block extrahead %}
   {{ super() }}
   {#- Material's own <link rel="icon"> is theme.favicon (96 px). Search
@@ -25,6 +36,26 @@
   <script>
     document.documentElement.setAttribute('data-sweep-d', 'true');
   </script>
+
+  {#- Link previews (Slack, WeChat, X …) and search engines. -#}
+  {%- if page %}
+  {%- set og_title = (page.meta.seo_title if page.meta and page.meta.seo_title else ((page.title | striptags) ~ " - " ~ config.site_name if page.title and not page.is_homepage else config.site_name)) %}
+  {%- set og_desc = page.meta.description if page.meta and page.meta.description else config.site_description %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="sweepx">
+  <meta property="og:title" content="{{ og_title }}">
+  <meta property="og:description" content="{{ og_desc }}">
+  {%- if page.canonical_url %}
+  <meta property="og:url" content="{{ page.canonical_url }}">
+  {%- endif %}
+  {%- endif %}
+  {#- The site name search engines show next to a result: without this they
+      fall back to the domain (deepwave.group). -#}
+  {%- if page and page.is_homepage %}
+  <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "WebSite", "name": "sweepx", "alternateName": ["SWEEPX", "sweep"], "url": {{ config.site_url | tojson }}}
+  </script>
+  {%- endif %}
 
   {#- Material caches the repo's stars/forks in sessionStorage under ONE key,
       so with a per-section repo link (partials/source.html) Agent would show
