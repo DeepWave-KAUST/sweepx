@@ -6,10 +6,9 @@
 > 01、02 两个脚本已按新接口换算，保留原来的 ε 和迭代次数。
 >
 > 测试日期：2026-05-20
-> 测试代码：`tests/usability/`
+> 测试代码：`examples/loss/usability/`
 > 测试目标：验证 `sweepx.loss` 各 loss 函数的实现是否符合原文公式；用 sweep solver
-> （`impl='c'` + boundary saving）跑端到端 FWI 测试每种 loss 的适用范围；如发现 loss
-> 实现错误就修复；如发现 sweep solver 问题则记录但不修改 sweep 代码。
+> （`impl='c'` + boundary saving）跑端到端 FWI，测试每种 loss 的适用范围。
 
 ---
 
@@ -17,13 +16,10 @@
 
 | 项 | 值 |
 |---|---|
-| 集群 | Ibex（KAUST） |
-| 提交节点 | `glogin`（经 `vscode.ibex.kaust.edu.sa`） |
-| 计算节点 | `gpu` 分区（v100 约束） |
-| Conda 环境 | mambaforge（**base**） |
+| GPU | NVIDIA V100（SLURM 集群） |
 | Python | 3.12 |
 | PyTorch | 2.9.1+cu128 |
-| sweep | `mambaforge/lib/python3.12/site-packages/sweep`（_C.so 多架构：sm_70/80/86/89） |
+| sweep | 已安装的 sweep-solver（_C.so 含 sm_70/80/86/89） |
 | sweepx.loss | `src/sweepx/loss`（可编辑安装） |
 | sweep 调用 | `PropTorch(..., impl='c', cuda_options=CUDAOptions(memory=MemoryOptions(strategy='boundary', boundary=BoundaryOptions(storage='gpu'))))` |
 
@@ -384,11 +380,9 @@ $$D_\gamma(x, y) = \mathrm{sDTW}_\gamma(x, y) - \tfrac{1}{2}\bigl[\mathrm{sDTW}_
 
 > **未在本测试改动这些 loss 的默认值**，避免破坏已有调用者的复现性；但本测试 §4 强烈推荐文档里把这一点写明、并在 `examples/` 里给出 `positive='abs'` 的样例。
 
-### 6.5 sweep solver 相关观察（**不修改 sweep 代码**）
+### 6.5 sweep solver 相关观察
 
-1. **CUDA 架构兼容性**：`ifwitorch` 环境里安装的 sweep `_C.so` 只有 sm_70；本工作站 GPU 是 sm_89 (RTX 6000 Ada)，初次调用 `impl='c'` 立刻报 `cudaErrorNoKernelImageForDevice`。
-   - **解决**：使用 ibex 上 `mambaforge` (base) 环境的多架构 `_C.so`（sm_70/80/86/89），通过 SLURM 提交到 v100 节点（sm_70）。
-   - 这是 sweep 打包/发布的问题，不是 sweep code bug。**报告里只做记录**。
+1. **CUDA 架构兼容性**：只编译了 sm_70 的 sweep `_C.so` 在 sm_89 GPU（RTX 6000 Ada）上调用 `impl='c'` 会报 `cudaErrorNoKernelImageForDevice`；换用包含 sm_70/80/86/89 的 `_C.so` 即可。这是打包问题，不是求解器代码的问题。
 2. **`impl='c'` + `boundary saving` 行为正常**：单源、单接收 stub forward + backward 跑通，梯度有限非零；输出张量形状已经是 canonical `(ns, nt, nr, nc)`（旧 sweep 版本会输出 `(ns, nr, nt)`，sweepx.loss 的 `to_canonical` 会按"3D = (ns, nt, nr)"解释为错的轴）；推荐用户**必须** 用 sweep 主分支（包含 `_cuda_record_to_canonical`）。
 
 ---
@@ -407,8 +401,8 @@ $$D_\gamma(x, y) = \mathrm{sDTW}_\gamma(x, y) - \tfrac{1}{2}\bigl[\mathrm{sDTW}_
   **建议**（未改默认值以保兼容）：在 README / examples 中明示地震 FWI 应该用 `'abs'` 或 `'square'`，与 NIMLoss 默认一致。
 * **AWI / OTMF / Deconvolution 在 `syn=obs` 时残留 O(ε)**：实现正确，是 Wiener 滤波器 Tikhonov 正则的副作用，不是 BUG。建议在 docstring 加一句说明。
 * **`LaplaceL2Loss` 是 time-domain damped L2，不是 Shin-Cha 2008 的频率域 log Laplace**：实现与 docstring 自洽，但与原文不严格等价；建议在 docstring 明确这一点。
-* **sweep solver**：`impl='c'` + boundary saving（`MemoryOptions(strategy='boundary', boundary=BoundaryOptions(storage='gpu'))`）+ ibex base 环境（sm_70/80/86/89 多架构）在 ibex GPU 节点跑通；和 `sweepx.loss` 直接对接，输出张量已经是 canonical `(ns, nt, nr, nc)` 布局，无需手动 permute。
-* **sweep 仓库观察（不改动 sweep 代码）**：旧版 `ifwitorch` 环境的 sweep `_C.so` 只编译了 sm_70，**在 sm_89 GPU 上**（如本地 RTX 6000 Ada）会以 `cudaErrorNoKernelImageForDevice` 失败；用 ibex base env 的多架构 `_C.so`（已包含 sm_89）即可。
+* **sweep solver**：`impl='c'` + boundary saving（`MemoryOptions(strategy='boundary', boundary=BoundaryOptions(storage='gpu'))`）在 V100 节点跑通；和 `sweepx.loss` 直接对接，输出张量已经是 canonical `(ns, nt, nr, nc)` 布局，无需手动 permute。
+* **sweep 打包**：只含 sm_70 的 `_C.so` 在 sm_89 GPU 上会以 `cudaErrorNoKernelImageForDevice` 失败，需要包含目标架构的 `_C.so`（见 §6.5）。
 
 ## 8. 复现指令
 
@@ -416,17 +410,14 @@ $$D_\gamma(x, y) = \mathrm{sDTW}_\gamma(x, y) - \tfrac{1}{2}\bigl[\mathrm{sDTW}_
 # 编辑 sweepx.loss 代码（如有需要）
 $ cd sweepx
 
-# 在 ibex glogin 节点提交（v100 GPU）
-$ ssh vscode.ibex.kaust.edu.sa
-$ ssh glogin
-$ cd sweepx/tests/loss/usability
-$ sbatch run_ibex.sbatch        # 跑 01 sanity + 02 cycle-skip + 03 FWI(lr=4) + 04 softdtw fix
-$ sbatch run_ibex_fwi_only.sbatch   # 只跑 03 FWI(lr=4, 60 ep)
-$ sbatch run_ibex_grad.sbatch       # 只跑 05 gradient alignment
-$ sbatch run_ibex_anom.sbatch       # 跑 06 anomaly FWI (per-loss lr, 200 ep) — 最终采用
+# 在 SLURM 集群提交（V100 GPU）
+$ cd sweepx/examples/loss/usability
+$ sbatch run_all.sbatch        # 跑 01 sanity + 02 cycle-skip + 03 FWI(lr=4) + 04 softdtw fix
+$ sbatch run_fwi_only.sbatch   # 只跑 03 FWI(lr=4, 60 ep)
+$ sbatch run_grad.sbatch       # 只跑 05 gradient alignment
+$ sbatch run_anom.sbatch       # 跑 06 anomaly FWI (per-loss lr, 200 ep) — 最终采用
 
-# 在 ibex base env 下手动跑
-$ conda activate base
+# 或直接运行
 $ python 01_sanity_each_loss.py
 $ python 02_cycle_skipping_scan.py
 $ python 03_fwi_layer.py            # 需要 GPU，旧设置（cycle-skipped）
@@ -443,7 +434,7 @@ $ python _tabulate_fwi.py
 ## 9. 输出文件清单
 
 ```
-tests/usability/
+examples/loss/usability/
 ├── 01_sanity_each_loss.py
 ├── 02_cycle_skipping_scan.py
 ├── 03_fwi_layer.py                  # 早期不收敛的 2-layer 测试
@@ -453,10 +444,10 @@ tests/usability/
 ├── _tabulate_sanity.py              # ↓ 把 json 渲染成表
 ├── _tabulate_scan.py
 ├── _tabulate_fwi.py
-├── run_ibex.sbatch                  # ↓ 全套
-├── run_ibex_fwi_only.sbatch         # ↓ 仅旧 FWI rerun
-├── run_ibex_grad.sbatch             # ↓ 仅 grad alignment
-├── run_ibex_anom.sbatch             # ↓ 仅 anomaly FWI（最终）
+├── run_all.sbatch                  # ↓ 全套
+├── run_fwi_only.sbatch         # ↓ 仅旧 FWI rerun
+├── run_grad.sbatch             # ↓ 仅 grad alignment
+├── run_anom.sbatch             # ↓ 仅 anomaly FWI（最终）
 ├── sanity_report.json
 ├── cycle_skipping_summary.json
 ├── fwi_layer.json                   # 旧 (lr=4, 60 ep)
