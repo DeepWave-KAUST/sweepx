@@ -9,7 +9,7 @@
 #SBATCH --error=%x_%j.err
 
 set -eo pipefail
-cd "$SLURM_SUBMIT_DIR"   # submit from tests/usability
+cd "$SLURM_SUBMIT_DIR"   # submit from examples/loss/usability
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate base
 set -u

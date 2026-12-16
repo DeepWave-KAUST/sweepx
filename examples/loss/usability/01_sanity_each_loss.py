@@ -8,7 +8,7 @@ For every loss:
   4. Backprop the loss into ``syn`` and check the gradient is finite and
      non-zero when syn != obs.
 
-The script writes a JSON report to ``tests/usability/sanity_report.json`` so
+The script writes a JSON report to ``sanity_report.json`` next to this script so
 ``02_cycle_skipping_scan.py`` and the final markdown report can pick it up.
 """
 
