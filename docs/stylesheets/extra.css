@@ -1359,144 +1359,69 @@
 [data-sweep-d] .md-typeset h2.sweep-stack__title {
   font-size: clamp(1.4rem, 3vw, 2.1rem);
   letter-spacing: -0.03em;
-  margin: 0 0 0.5rem;
+  margin: 0 0 1.2rem;
   text-align: center;
   border: none;
 }
-[data-sweep-d] .md-typeset p.sweep-stack__lede {
-  color: var(--md-default-fg-color--light);
-  font-size: 0.88rem;
-  max-width: 640px;
-  margin: 0 auto 1.6rem;
-  text-align: center;
-}
-[data-sweep-d] .sweep-stack__grid {
+/* One panel of small cells: package name over a two- or three-word gloss.
+   Four to a row on wide screens, two on phones; each cell links to its docs. */
+[data-sweep-d] .sweep-stack__list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.8rem;
-  margin-top: 1rem;
-}
-/* Fixed-column variant — for a 6-card family, force an even 3 × 2 so the last
-   row never leaves a lonely orphan (auto-fit gives 5 + 1 at some widths). */
-[data-sweep-d] .sweep-stack__grid--3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-}
-@media (max-width: 760px) {
-  [data-sweep-d] .sweep-stack__grid--3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-}
-@media (max-width: 460px) {
-  [data-sweep-d] .sweep-stack__grid--3 {
-    grid-template-columns: 1fr !important;
-  }
-}
-[data-sweep-d] .sweep-stack__card {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 1000px;
+  margin: 0 auto;
   background: var(--sw-paper);
   border: 1px solid var(--sw-rule);
   border-radius: 14px;
-  padding: 1rem 1.1rem 1.1rem;
+  overflow: hidden;
   text-align: left;
-  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
-[data-sweep-d] .sweep-stack__card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--md-default-fg-color) 18%, transparent);
-  box-shadow: 0 12px 32px -18px rgba(0,0,0,0.25);
+[data-sweep-d] .md-typeset .sweep-stack__row {
+  display: block;
+  padding: 0.7rem 0.95rem;
+  border-right: 1px solid color-mix(in srgb, var(--sw-rule) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--sw-rule) 70%, transparent);
+  color: inherit;
+  text-decoration: none;
 }
-[data-sweep-d] .sweep-stack__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.9rem;
-}
-[data-sweep-d] .sweep-stack__dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  display: inline-block;
-}
-[data-sweep-d] .sweep-stack__dot--sq { border-radius: 2px; }
-[data-sweep-d] .sweep-stack__dot--tri {
-  width: 0;
-  height: 0;
-  background: transparent !important;
-  border-left: 7px solid transparent;
-  border-right: 7px solid transparent;
-  border-bottom: 12px solid var(--sw-lime);
-  border-radius: 0;
-}
-[data-sweep-d] .sweep-stack__role {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  color: var(--md-default-fg-color--lighter);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
+[data-sweep-d] .sweep-stack__row:nth-child(4n) { border-right: none; }
+[data-sweep-d] .sweep-stack__row:nth-last-child(-n+4) { border-bottom: none; }
+[data-sweep-d] a.sweep-stack__row:hover .sweep-stack__name { color: var(--sw-accent); }
 [data-sweep-d] .sweep-stack__name {
-  font-family: 'Inter Tight', sans-serif;
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--md-default-fg-color);
-  margin-bottom: 0.15rem;
-}
-[data-sweep-d] .sweep-stack__version {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
-  color: var(--sw-orange);
-  margin-bottom: 0.65rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--md-default-fg-color);
+  white-space: nowrap;
 }
 [data-sweep-d] .sweep-stack__desc {
-  font-size: 0.78rem;
+  margin-top: 0.1rem;
+  font-size: 0.68rem;
   color: var(--md-default-fg-color--light);
-  line-height: 1.5;
 }
-/* Mobile: 2-up grid + tighter card chrome so the stack section stays
-   scannable instead of one giant card per row. */
+[data-sweep-d] .sweep-stack__row--soon .sweep-stack__name,
+[data-sweep-d] .sweep-stack__row--soon .sweep-stack__desc { opacity: 0.6; }
 @media (max-width: 600px) {
   [data-sweep-d] .sweep-stack {
     margin: 1.6rem auto 1.4rem;
     padding: 0 1rem;
   }
-  [data-sweep-d] .md-typeset h2.sweep-stack__title {
-    font-size: 1.25rem;
-  }
-  [data-sweep-d] .md-typeset p.sweep-stack__lede {
-    font-size: 0.78rem;
-    margin: 0 auto 1rem;
-  }
-  [data-sweep-d] .sweep-stack__grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-    margin-top: 0.6rem;
-  }
-  [data-sweep-d] .sweep-stack__card {
-    padding: 0.65rem 0.75rem 0.75rem;
+  [data-sweep-d] .md-typeset h2.sweep-stack__title { font-size: 1.25rem; margin-bottom: 0.9rem; }
+  [data-sweep-d] .sweep-stack__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     border-radius: 10px;
   }
-  [data-sweep-d] .sweep-stack__head {
-    margin-bottom: 0.5rem;
+  [data-sweep-d] .md-typeset .sweep-stack__row { padding: 0.5rem 0.7rem; }
+  [data-sweep-d] .sweep-stack__row:nth-child(4n) {
+    border-right: 1px solid color-mix(in srgb, var(--sw-rule) 70%, transparent);
   }
-  [data-sweep-d] .sweep-stack__dot { width: 9px; height: 9px; }
-  [data-sweep-d] .sweep-stack__dot--tri {
-    border-left-width: 5px;
-    border-right-width: 5px;
-    border-bottom-width: 9px;
+  [data-sweep-d] .sweep-stack__row:nth-child(2n) { border-right: none; }
+  [data-sweep-d] .sweep-stack__row:nth-last-child(-n+4) {
+    border-bottom: 1px solid color-mix(in srgb, var(--sw-rule) 70%, transparent);
   }
-  [data-sweep-d] .sweep-stack__role { font-size: 8.5px; }
-  [data-sweep-d] .sweep-stack__name {
-    font-size: 0.92rem;
-    margin-bottom: 0.1rem;
-  }
-  [data-sweep-d] .sweep-stack__version {
-    font-size: 0.62rem;
-    margin-bottom: 0.4rem;
-  }
-  [data-sweep-d] .sweep-stack__desc {
-    font-size: 0.68rem;
-    line-height: 1.4;
-  }
+  [data-sweep-d] .sweep-stack__row:nth-last-child(-n+2) { border-bottom: none; }
+  [data-sweep-d] .sweep-stack__name { font-size: 0.66rem; }
+  [data-sweep-d] .sweep-stack__desc { font-size: 0.6rem; }
 }
 
 /* ─── 13. RICH FOOTER (overrides Material's default) ─────────────────── */
@@ -3024,10 +2949,9 @@ html[data-sweep-d],
 }
 
 /* ─── WHAT'S NEW ──────────────────────────────────────────────────────────
-   A dated strip of recent, user-visible additions on the landing page. Built
-   from the same card vocabulary as `.sweep-stack` (paper + rule + 14px radius,
-   lift on hover) so the page reads as one system; what it adds is the date
-   badge and the whole card being a link into the docs. */
+   A dated strip of recent, user-visible additions on the landing page: cards
+   in paper + rule + 14px radius that lift on hover, each with a date badge and
+   the whole card a link into the docs. */
 [data-sweep-d] .sweep-new {
   max-width: 1180px;
   margin: 3rem auto 2.4rem;

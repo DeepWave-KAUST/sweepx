@@ -172,55 +172,45 @@ from sweepx.tasks import load_task, TaskRunner     # YAML task runner
 <section class="sweep-stack">
 <div class="sweep-stack__eyebrow">THE FAMILY</div>
 <h2 class="sweep-stack__title">The engine, and the toolkit on top.</h2>
-<p class="sweep-stack__lede">The engine is its own package, <code>sweep-solver</code>, so it installs on its own. Everything built on it ships together in <code>sweepx</code>, one module per job, layered <code>agent</code> → <code>tasks</code> → <code>io</code> / <code>loss</code> / <code>nn</code> / <code>opt</code>: a module imports only from the layers below it.</p>
-<div class="sweep-stack__grid sweep-stack__grid--3">
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">PUBLISHED</span></div>
+<div class="sweep-stack__list">
+  <a class="sweep-stack__row" href="solver/">
     <div class="sweep-stack__name">sweep-solver</div>
-    <div class="sweep-stack__version">import sweep · <a href="solver/">docs</a></div>
-    <div class="sweep-stack__desc">Wave-equation engine — equations, propagators, FWI/LSRTM/RTM.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">the engine</div>
+  </a>
+
+  <a class="sweep-stack__row" href="agent/">
     <div class="sweep-stack__name">sweepx.agent</div>
-    <div class="sweep-stack__version">in sweepx · <a href="agent/">docs</a></div>
-    <div class="sweep-stack__desc">Natural-language control via a local LLM.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">plain-language control</div>
+  </a>
+
+  <a class="sweep-stack__row" href="tasks/">
     <div class="sweep-stack__name">sweepx.tasks</div>
-    <div class="sweep-stack__version">in sweepx · <a href="tasks/">docs</a></div>
-    <div class="sweep-stack__desc">Production FWI/LSRTM runner — specs, YAML, multi-GPU, IO.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">FWI / LSRTM runner</div>
+  </a>
+
+  <a class="sweep-stack__row" href="loss/">
     <div class="sweep-stack__name">sweepx.loss</div>
-    <div class="sweep-stack__version">in sweepx · <a href="loss/">docs</a></div>
-    <div class="sweep-stack__desc">Misfit / loss functions for inversion.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">misfit functions</div>
+  </a>
+
+  <a class="sweep-stack__row" href="nn/">
     <div class="sweep-stack__name">sweepx.nn</div>
-    <div class="sweep-stack__version">in sweepx · <a href="nn/">docs</a></div>
-    <div class="sweep-stack__desc">Neural reparameterizations and priors — INR / hash / SIREN, TV, diffusion.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">neural models and priors</div>
+  </a>
+
+  <a class="sweep-stack__row" href="io/">
     <div class="sweep-stack__name">sweepx.io</div>
-    <div class="sweep-stack__version">in sweepx · <a href="io/">docs</a></div>
-    <div class="sweep-stack__desc">Seismic I/O — SEG-Y index, data plans, prefetched reads, geometry.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot" style="background:#1AA690"></span><span class="sweep-stack__role">IN SWEEPX</span></div>
+    <div class="sweep-stack__desc">SEG-Y and data I/O</div>
+  </a>
+
+  <a class="sweep-stack__row" href="opt/">
     <div class="sweep-stack__name">sweepx.opt</div>
-    <div class="sweep-stack__version">in sweepx · <a href="opt/">docs</a></div>
-    <div class="sweep-stack__desc">FWI optimizers — L-BFGS, truncated Newton / Gauss-Newton, Adam, Shampoo / SOAP, preconditioners, bounds.</div>
-  </div>
-  <div class="sweep-stack__card">
-    <div class="sweep-stack__head"><span class="sweep-stack__dot sweep-stack__dot--sq" style="background:#ED8B2E"></span><span class="sweep-stack__role">COMING</span></div>
+    <div class="sweep-stack__desc">optimizers</div>
+  </a>
+
+  <div class="sweep-stack__row sweep-stack__row--soon">
     <div class="sweep-stack__name">sweepx.tomo</div>
-    <div class="sweep-stack__version">in sweepx, later</div>
-    <div class="sweep-stack__desc">First-arrival traveltime tomography — eikonal + SIRT / FATT.</div>
+    <div class="sweep-stack__desc">tomography, coming</div>
   </div>
 </div>
 </section>
