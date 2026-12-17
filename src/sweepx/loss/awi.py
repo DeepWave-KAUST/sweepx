@@ -122,6 +122,18 @@ Differences from the paper
   the per-trace values; ``"sum"`` adds them.
 * The denominator :math:`\sum v^2` is clamped at ``1e-30``; a synthetic trace
   of zeros gives a zero filter, the value 0 and a zero gradient.
+* Dead traces.  A trace whose energy :math:`\sum_t p_t^2` (or
+  :math:`\sum_t d_t^2`) is at most ``dead_tol`` (default ``1e-12``) times the
+  largest trace energy of the same data set in the call is set to zero
+  before the filter is computed, in both data sets.  The pair then gives the
+  value 0 and a zero gradient, like a trace of zeros, and still counts in
+  ``reduction="mean"``.  Synthetic traces that are zero up to round-off
+  (far offsets with no arrival inside the record, of amplitude
+  ``1e-20``-``1e-30`` from the finite-difference solver) otherwise give a
+  filter that fits noise: AWI does not depend on the amplitude of either
+  trace, so such a pair weighs as much as a live one, and in single
+  precision the squared spectrum underflows and the gradient is NaN.
+  ``dead_tol=0`` sets only traces that are exactly zero to zero.
 * ``mask`` is applied as a mute to both traces before the filter is
   computed; traces that are masked everywhere are left out.
 * ``normalize=False`` (MSWI): the factor :math:`\tfrac12` is added, and the
@@ -304,6 +316,13 @@ class AWILoss(BaseFWILoss):
         ``True`` (default): divide by :math:`\|v\|^2` (AWI).  ``False``:
         return :math:`\tfrac12\|Tv\|^2`, the MSWI objective of Symes (2024,
         eq. 7), whose filter is that of ``direction="syn"``.
+    dead_tol
+        A trace whose energy is at most ``dead_tol`` times the largest trace
+        energy of its data set (synthetic or observed, over all traces
+        passed in one call) is dead: it and its partner are set to zero, and
+        the pair gives the value 0 and a zero gradient.  Default ``1e-12``
+        (amplitude ``1e-6`` of the strongest trace); ``0`` keeps every trace
+        that is not exactly zero.
     """
 
     def __init__(
@@ -321,10 +340,14 @@ class AWILoss(BaseFWILoss):
         reduction: str = "mean",
         mask: "torch.Tensor | None" = None,
         normalize: bool = True,
+        dead_tol: float = 1e-12,
     ) -> None:
         super().__init__(reduction=reduction, mask=mask)
         if dt <= 0:
             raise ValueError(f"dt must be > 0, got {dt}")
+        if not 0 <= dead_tol < 1:
+            raise ValueError(f"dead_tol must be in [0, 1), got {dead_tol}")
+        self.dead_tol = float(dead_tol)
         self.normalize = bool(normalize)
         if direction not in ("obs", "syn"):
             raise ValueError(f"direction must be 'obs' or 'syn', got {direction!r}")
@@ -411,10 +434,23 @@ class AWILoss(BaseFWILoss):
         lag = (torch.arange(n_pad, device=a.device, dtype=a.dtype) - nt) * self.dt
         return x, lag, nt * self.dt
 
+    def _zero_dead_traces(self, s: torch.Tensor, o: torch.Tensor):
+        """Set pairs in which either trace is dead (see ``dead_tol``) to zero."""
+        with torch.no_grad():
+            es = (s * s).sum(dim=-1)
+            eo = (o * o).sum(dim=-1)
+            dead = (es <= self.dead_tol * es.max()) | (eo <= self.dead_tol * eo.max())
+        if not bool(dead.any()):
+            return s, o
+        keep = ~dead.unsqueeze(-1)
+        return (torch.where(keep, s, torch.zeros_like(s)),
+                torch.where(keep, o, torch.zeros_like(o)))
+
     def forward(self, syn: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         s, o, _index, _ntr = self._live_traces(syn, obs)
         if s.shape[0] == 0:
             return self._reduce_traces(s.sum(dim=-1), _index, _ntr)
+        s, o = self._zero_dead_traces(s, o)
 
         # direction="obs": d * v ~ p (eq. 5); "syn": p * w ~ d (eq. 3).
         a, b = (o, s) if self.direction == "obs" else (s, o)
@@ -446,7 +482,7 @@ class AWILoss(BaseFWILoss):
         return (f"dt={self.dt}, direction={self.direction!r}, "
                 f"weight={self.weight!r}, solver={self.solver!r}, "
                 f"mu={self.mu}, epsilon={self.epsilon}, "
-                f"reduction={self.reduction!r}")
+                f"dead_tol={self.dead_tol}, reduction={self.reduction!r}")
 
 
 def awi_loss(
@@ -462,11 +498,12 @@ def awi_loss(
     epsilon: "float | None" = None,
     reduction: str = "mean",
     normalize: bool = True,
+    dead_tol: float = 1e-12,
 ) -> torch.Tensor:
     return AWILoss(
         dt=dt, mu=mu, direction=direction, weight=weight, sigma=sigma,
         max_lag=max_lag, solver=solver, epsilon=epsilon, reduction=reduction,
-        normalize=normalize,
+        normalize=normalize, dead_tol=dead_tol,
     )(syn, obs)
 
 

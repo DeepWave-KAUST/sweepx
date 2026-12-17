@@ -146,6 +146,33 @@ def test_mask_and_dead_trace(cfg):
     assert torch.isfinite(val) and torch.isfinite(g).all()
 
 
+
+@pytest.mark.parametrize("cfg", list(CONFIGS))
+def test_round_off_traces_are_dead_in_single_precision(cfg):
+    # Far-offset synthetic traces with no arrival inside the record hold
+    # finite-difference round-off of 1e-20-1e-30, not exact zeros.  In single
+    # precision these gave NaN gradients; they must behave as zero traces.
+    nt, nr, dt = 200, 6, 0.004
+    t = np.arange(nt) * dt
+    obs = torch.tensor(np.stack([_ricker(t, 0.2 + 0.05 * i, 10.0) for i in range(nr)], -1))
+    obs = obs[None, :, :, None].float()
+    syn = torch.roll(obs, 4, dims=1).clone()
+    syn[:, :, 4] = 1e-20 * torch.randn(nt, 1)
+    syn[:, :, 5] = 1e-30 * torch.randn(nt, 1)
+    syn.requires_grad_(True)
+    val = AWILoss(dt=dt, **CONFIGS[cfg])(syn, obs)
+    (g,) = torch.autograd.grad(val, syn)
+    assert torch.isfinite(val) and torch.isfinite(g).all()
+    assert torch.equal(g[:, :, 4:], torch.zeros_like(g[:, :, 4:]))
+    zeros = syn.detach().clone()
+    zeros[:, :, 4:] = 0
+    assert torch.equal(val, AWILoss(dt=dt, **CONFIGS[cfg])(zeros, obs))
+    # Without dead traces the result does not depend on dead_tol.
+    live = syn.detach()[:, :, :4]
+    a = AWILoss(dt=dt, **CONFIGS[cfg])(live, obs[:, :, :4])
+    b = AWILoss(dt=dt, dead_tol=0.0, **CONFIGS[cfg])(live, obs[:, :, :4])
+    assert torch.equal(a, b)
+
 def test_single_precision_gradient_is_finite_and_close_to_double():
     s, o, dt = _shifted(nt=256, dt_shift=0.005)
     s32 = s.float().clone().requires_grad_(True)
@@ -180,6 +207,10 @@ def test_invalid_params():
         AWILoss(solver="levinson")
     with pytest.raises(ValueError):
         AWILoss(solver="spectral", epsilon=-1.0)
+    with pytest.raises(ValueError):
+        AWILoss(dead_tol=-1e-12)
+    with pytest.raises(ValueError):
+        AWILoss(dead_tol=1.0)
 
 
 def test_options_that_would_be_ignored_raise():
