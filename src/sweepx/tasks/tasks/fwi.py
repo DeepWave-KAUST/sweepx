@@ -1485,6 +1485,15 @@ class FWIRunnerMixin:
 
         if obs_spec.segy is not None:
             cfg = obs_spec.segy
+            g = spec.geometry
+            if getattr(g, "kind", None) == "from_segy_headers":
+                diff = [k for k in ("byte_map", "source_depth_m_override", "receiver_depth_m_override",
+                                    "coord_scalar_override", "line_frame")
+                        if getattr(g, k) != getattr(cfg, k)]
+                if diff:
+                    raise ValueError(
+                        f"geometry (from_segy_headers) and obs.segy read the SEG-Y differently: {diff}. "
+                        "Give both the same values.")
             payload = _load_segy_single_file_payload(
                 cfg.path,
                 byte_map=cfg.byte_map,
@@ -1492,6 +1501,7 @@ class FWIRunnerMixin:
                 receiver_depth_m_override=cfg.receiver_depth_m_override,
                 coord_scalar_override=cfg.coord_scalar_override,
                 shot_ids=cfg.shot_ids,
+                line_frame=cfg.line_frame,
                 cache=segy_cache,
             )
             # Initial parse: keep ALL receivers (dedupe=False). Runner-side

@@ -144,6 +144,7 @@ def _build_geometry(
             source_depth_m_override=geometry.source_depth_m_override,
             receiver_depth_m_override=geometry.receiver_depth_m_override,
             coord_scalar_override=geometry.coord_scalar_override,
+            line_frame=geometry.line_frame,
             cache=segy_cache,
         )
         # Initial parse always keeps ALL receivers (dedupe=False internally).

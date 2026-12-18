@@ -452,6 +452,10 @@ class FromSegyGeometry(_Forbid):
     coord_scalar_override: float | None = None
     dedupe: bool = True
     dedup_method: Literal["nearest", "first"] = "nearest"
+    # rotation_metadata.json (sweepx.io.geometry.RotatedFrame) projecting the
+    # header easting / northing onto the line: inline -> model x. None = the
+    # header x is model x and y is ignored. Give obs.segy the same value.
+    line_frame: Path | None = None
 
 
 class FromSegyIndexGeometry(_Forbid):
@@ -1972,6 +1976,8 @@ class ObsSegyConfig(_Forbid):
     receiver_depth_m_override: float | None = None
     coord_scalar_override: float | None = None
     shot_ids: list[int] | None = None       # subset; default = all
+    # Same meaning as FromSegyGeometry.line_frame; give both the same value.
+    line_frame: Path | None = None
 
 
 class ObsSegyIndexConfig(_Forbid):
