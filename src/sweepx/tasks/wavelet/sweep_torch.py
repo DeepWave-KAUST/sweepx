@@ -995,10 +995,12 @@ def save_wavelet_outputs(
     # runner reapplies an identical obs shift downstream and syn/obs stay
     # aligned. If obs was NOT shifted (legacy-disabled path), fall back to
     # the wavelet's measured peak so source_delay_s remains self-consistent.
-    if data.observed_delay_s > 0.0:
-        src_delay_s = float(data.observed_delay_s)
-    else:
-        src_delay_s = float(np.argmax(np.abs(wavelet))) * dt_s
+    # The wavelet lives in the frame of the obs it was fitted to, which were
+    # rolled later by ``observed_delay_s``; the FWI runner rolls its obs by
+    # ``source_delay_s`` to reach the same frame. The two must be equal: when
+    # obs were not shifted the wavelet is already in absolute time and needs
+    # no roll (using its peak time here shifted the FWI obs by that much).
+    src_delay_s = float(max(0.0, data.observed_delay_s))
     src_prepad_s = 0.0
     if config.initial_wavelet_path is not None:
         try:

@@ -38,7 +38,7 @@ def _build_wavelet(wavelet_spec, time_spec, *, override_dt: float | None = None,
         # Note: the SIREN-pipeline npz also reports ``source_delay_s``
         # (the zero-prepad applied during SIREN training); consumers
         # that need to align obs to the wavelet's frame should call
-        # :func:`_get_wavelet_source_delay_s` and left-shift obs by
+        # :func:`_get_wavelet_source_delay_s` and roll obs later by
         # the same amount.
         # Resample to solver dt when the wavelet was sampled at a different
         # rate (typical for SIREN wavelets fit at SEG-Y dt while the solver
@@ -63,8 +63,9 @@ def _get_wavelet_source_delay_s(wavelet_spec) -> float:
     """Return the wavelet's zero-prepad delay in seconds, or 0.0.
 
     Only the SIREN-pipeline npz format carries this metadata
-    (``source_delay_s`` scalar). Consumers should left-shift observed
-    traces by ``int(round(source_delay_s / dt_obs))`` samples so the
+    (``source_delay_s`` scalar). Consumers should roll the observed
+    traces later by ``int(round(source_delay_s / dt_obs))`` samples (FWI does this
+    for plan, npy and SEG-Y obs) so the
     main wavelet bang lines up with the actual event in obs — without
     this, syn and obs are off by the prepad (a systematic
     cycle-skip).

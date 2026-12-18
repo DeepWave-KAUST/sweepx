@@ -1288,6 +1288,31 @@ class FWIRunnerMixin:
         _dist.barrier(dist_info)
         epoch_global = start_epoch
 
+        # ``obs_native_dt``: see the ``pristine_dt`` note below.
+        obs_native_dt = _obs_native_dt(spec, segy_cache, effective_dt, dist_info)
+
+        # 5c) A SIREN-pipeline wavelet records ``source_delay_s``: the obs it
+        # was fitted to were rolled later by that much. The plan paths apply
+        # the same roll (plan_materialize, plan streaming); loaded npy / SEG-Y
+        # obs need it as well, or syn and obs are off by the whole delay.
+        # Synthetic obs are modelled with this wavelet, so they need none.
+        if not _obs_plan_mat and (spec.obs.npy_path is not None
+                                  or spec.obs.segy is not None
+                                  or spec.obs.segy_index is not None):
+            _src_delay_s = _get_wavelet_source_delay_s(spec.wavelet)
+            _n_delay = int(round(_src_delay_s / obs_native_dt)) if _src_delay_s > 0 else 0
+            if 0 < _n_delay < obs.shape[1]:
+                obs = torch.roll(obs, shifts=_n_delay, dims=1)
+                obs[:, :_n_delay] = 0.0
+                if dist_info.is_root:
+                    print(f"[fwi] wavelet source_delay_s={_src_delay_s * 1000:.1f} ms -> "
+                          f"obs rolled later by {_n_delay} samples @ dt={obs_native_dt * 1000:.2f} ms",
+                          flush=True)
+            elif _n_delay >= obs.shape[1]:
+                raise ValueError(
+                    f"wavelet source_delay_s={_src_delay_s} s is longer than the "
+                    f"obs record ({obs.shape[1]} samples at {obs_native_dt} s).")
+
         # Build the pristine snapshot used to re-derive each stage's obs
         # (so per-stage bandpass / dt / receiver-mask don't compound).
         # Canonical layout for both backends: (nshots, nt, nrec[, nfield]).
@@ -1316,8 +1341,8 @@ class FWIRunnerMixin:
         # interprets the time axis and either decimates valid samples or
         # smears the trace via fake up-sampling. ``data_plan.dt_target_s``
         # already resampled the obs to ``effective_dt`` upstream, so in
-        # that path we keep the effective_dt label.
-        obs_native_dt = _obs_native_dt(spec, segy_cache, effective_dt, dist_info)
+        # that path we keep the effective_dt label. (``obs_native_dt`` is
+        # computed above, before the source-delay roll.)
 
         # Per-stage mutable state. Seeded with the post-step-7 baseline.
         # Per-stage helpers consult / mutate this dict; everything the
