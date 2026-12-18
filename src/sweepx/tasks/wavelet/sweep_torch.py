@@ -343,7 +343,7 @@ def _apply_torch_filter(data, freqs, dt_s: float, order: int, btype: str | None)
 
 
 def trace_cosine_loss(syn, obs, mask=None, eps: float = 1.0e-8):
-    """Return one minus the mean per-trace cosine similarity.
+    """Return one minus the mean per-trace cosine similarity over live traces.
 
     The input tensors must have time on the last axis and trace dimensions in
     the leading axes. Each trace is demeaned (over the full time axis) before
@@ -363,6 +363,11 @@ def trace_cosine_loss(syn, obs, mask=None, eps: float = 1.0e-8):
     # infinite derivative there and turn the whole wavelet into NaN.
     from sweepx.loss._utils import l2_normalize
     cosine = (l2_normalize(syn_centered, dim=-1, eps=eps) * l2_normalize(obs_centered, dim=-1, eps=eps)).sum(dim=-1)
+    # Average over the traces that have observed signal in the window, so the
+    # reported loss is 0 for a perfect fit however many far traces are dead.
+    live = (obs_centered != 0).any(dim=-1)
+    if bool(live.any()):
+        return 1.0 - cosine[live].mean()
     return 1.0 - cosine.mean()
 
 

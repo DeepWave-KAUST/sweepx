@@ -98,3 +98,16 @@ def test_trace_cosine_loss_zero_traces_have_finite_gradient():
     s, o = s - s.mean(-1, keepdim=True), o - o.mean(-1, keepdim=True)
     ref = 1 - ((s * o).sum(-1) / (s.norm(dim=-1) * o.norm(dim=-1))).mean()
     torch.testing.assert_close(live, ref)
+
+
+def test_trace_cosine_loss_ignores_traces_dead_in_obs():
+    """A perfect fit scores 0 however many traces have no observed signal in the window."""
+    import torch
+    from sweepx.tasks.wavelet.sweep_torch import trace_cosine_loss
+    g = torch.Generator().manual_seed(1)
+    obs = torch.randn(3, 8, 64, generator=g)
+    obs[:, 5:] = 0.0
+    syn = 2.5 * obs.clone()
+    syn[:, 5:] = torch.randn(3, 3, 64, generator=g)     # what the model puts on dead traces does not count
+    torch.testing.assert_close(trace_cosine_loss(syn, obs), torch.tensor(0.0), atol=1e-6, rtol=0)
+    assert trace_cosine_loss(syn, torch.zeros_like(obs)) == 1.0
