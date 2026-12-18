@@ -99,6 +99,11 @@ class WaveletInversionConfig:
     spatial_order: int = 4
     abcn: int = 40
     free_surface: bool = True
+    # 2-D only: a rotation_metadata.json (sweepx.io.geometry.RotatedFrame) that projects the
+    # easting / northing onto the line; the inline coordinate becomes model x.  Without it
+    # model x is the easting and the northing is ignored, which shortens every offset of a
+    # line that does not run east-west.
+    line_frame: Path | None = None
     inr_hidden_features: int = 64
     inr_hidden_layers: int = 3
     inr_omega0: float = 30.0
@@ -604,6 +609,16 @@ def prepare_wavelet_inversion_data(config: WaveletInversionConfig) -> PreparedWa
     ).astype(np.float64)
 
     is_3d = config.equation == "Acoustic3D"
+    if config.line_frame is not None:
+        if is_3d:
+            raise ValueError("line_frame projects a 2-D line; it does not apply to equation='Acoustic3D'")
+        from sweepx.io.geometry import load_rotation_metadata
+        frame = load_rotation_metadata(config.line_frame)
+        ax = 0 if frame.target_axis == "x" else 1
+        selected_source_xyz_m = selected_source_xyz_m.copy()
+        selected_receiver_xyz_m = selected_receiver_xyz_m.copy()
+        selected_source_xyz_m[:, 0] = frame.to_model(selected_source_xyz_m[:, :2])[:, ax]
+        selected_receiver_xyz_m[..., 0] = frame.to_model(selected_receiver_xyz_m[..., :2])[..., ax]
     dx_m = float(config.dx_m)
     dz_m = float(config.dz_m)
     dy_m = float(config.dy_m if config.dy_m is not None else config.dx_m)
@@ -626,7 +641,9 @@ def prepare_wavelet_inversion_data(config: WaveletInversionConfig) -> PreparedWa
     # nonnegative indices, matching the legacy 2D convention.
     rec_z = selected_receiver_xyz_m[..., 2]
     nz = int(math.ceil(max(config.model_depth_m, rec_z.max() + z_padding_m) / dz_m)) + 1
-    z_origin_m = -z_padding_m
+    # With a free surface the top row IS the sea surface (z = 0): padding above it
+    # would lift the reflecting boundary and give every ghost the wrong delay.
+    z_origin_m = 0.0 if config.free_surface else -z_padding_m
 
     if is_3d:
         src_y = selected_source_xyz_m[:, 1]

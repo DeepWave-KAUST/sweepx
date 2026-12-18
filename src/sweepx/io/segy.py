@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import mmap
 import os
+import re
 import struct
 from pathlib import Path
 from typing import Iterable, Sequence, Tuple
@@ -611,7 +612,7 @@ def _text_header_bytes(text: str | None, encoding: str) -> bytes:
     cards = []
     for i in range(40):
         body = lines[i] if i < len(lines) else ""
-        if not body.startswith("C"):
+        if not re.match(r"C[ \d]\d ", body):     # already a "C nn " card?  ("COORDINATES" is not)
             body = f"C{i + 1:2d} {body}"
         cards.append(body[:80].ljust(80))
     raw = "".join(cards)

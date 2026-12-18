@@ -71,3 +71,17 @@ def test_rejects_bad_shapes(tmp_path):
     with pytest.raises(ValueError):
         write_segy_shots(tmp_path / "x.sgy", data, dt=0.002, sources_xy_m=src, receivers_xy_m=rec,
                          byte_map={"nonsense": 4})
+
+
+@pytest.mark.parametrize("enc,codec", [("ebcdic", "cp037"), ("ascii", "ascii")])
+def test_text_header_cards(tmp_path, enc, codec):
+    data, src, rec, _, _ = _line()
+    p = tmp_path / "t.sgy"
+    write_segy_shots(p, data, dt=0.002, sources_xy_m=src, receivers_xy_m=rec, text_encoding=enc,
+                     text_header="LINE ONE\nCOORDINATES: UTM\nC 3 ALREADY A CARD")
+    cards = p.read_bytes()[:SEGY_TEXT_HEADER_SIZE].decode(codec)
+    cards = [cards[i:i + 80] for i in range(0, 3200, 80)]
+    assert cards[0].startswith("C 1 LINE ONE")
+    assert cards[1].startswith("C 2 COORDINATES: UTM")
+    assert cards[2].startswith("C 3 ALREADY A CARD") and not cards[2].startswith("C 3 C 3")
+    assert cards[39].rstrip() == "C40"
