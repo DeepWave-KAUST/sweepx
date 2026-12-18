@@ -358,10 +358,11 @@ def trace_cosine_loss(syn, obs, mask=None, eps: float = 1.0e-8):
     if mask is not None:
         syn_centered = syn_centered * mask
         obs_centered = obs_centered * mask
-    numerator = (syn_centered * obs_centered).sum(dim=-1)
-    syn_norm = syn_centered.square().sum(dim=-1).sqrt()
-    obs_norm = obs_centered.square().sum(dim=-1).sqrt()
-    cosine = numerator / (syn_norm * obs_norm).clamp_min(eps)
+    # A trace that is all zero inside the window (a far trace whose arrival comes
+    # after tmax) counts as cosine 0 with no gradient; sqrt(sum x^2) would give an
+    # infinite derivative there and turn the whole wavelet into NaN.
+    from sweepx.loss._utils import l2_normalize
+    cosine = (l2_normalize(syn_centered, dim=-1, eps=eps) * l2_normalize(obs_centered, dim=-1, eps=eps)).sum(dim=-1)
     return 1.0 - cosine.mean()
 
 

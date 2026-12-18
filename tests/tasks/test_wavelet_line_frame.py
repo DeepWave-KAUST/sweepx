@@ -77,3 +77,24 @@ def test_line_frame_rejected_in_3d(tmp_path):
     plan_path, frame_path, _ = _plan(tmp_path)
     with pytest.raises(ValueError, match="2-D line"):
         _prepare(tmp_path, plan_path, line_frame=frame_path, equation="Acoustic3D")
+
+
+def test_trace_cosine_loss_zero_traces_have_finite_gradient():
+    """Far traces with nothing inside the window must not turn the wavelet into NaN."""
+    import torch
+    from sweepx.tasks.wavelet.sweep_torch import trace_cosine_loss
+    g = torch.Generator().manual_seed(0)
+    syn = torch.randn(2, 5, 64, generator=g)
+    syn[:, 3:] = 0.0                                    # dead in syn
+    obs = torch.randn(2, 5, 64, generator=g)
+    obs[:, 4] = 0.0                                     # dead in obs
+    syn.requires_grad_(True)
+    loss = trace_cosine_loss(syn, obs)
+    loss.backward()
+    assert torch.isfinite(loss) and torch.isfinite(syn.grad).all()
+    assert (syn.grad[:, 3:] == 0).all()
+    live = trace_cosine_loss(syn.detach()[:, :3], obs[:, :3])        # live traces unchanged
+    s, o = syn.detach()[:, :3], obs[:, :3]
+    s, o = s - s.mean(-1, keepdim=True), o - o.mean(-1, keepdim=True)
+    ref = 1 - ((s * o).sum(-1) / (s.norm(dim=-1) * o.norm(dim=-1))).mean()
+    torch.testing.assert_close(live, ref)
