@@ -11,21 +11,35 @@ def _load_segy_single_file_payload(
     receiver_depth_m_override: float | None,
     coord_scalar_override: float | None,
     shot_ids: list[int] | None = None,
+    line_frame: Path | None = None,
     cache: dict | None = None,
 ):
-    """Open + scan + read a single SEG-Y; cache the result keyed by ``path``.
+    """Open + scan + read a single SEG-Y; cache the result keyed by ``path`` and the settings.
 
     Returns a dict with keys ``physical_geometry``, ``obs`` (``(nshots, nrec,
-    nt)`` float32), ``shot_ids`` (1-D int64). Both ``ObsSegyConfig`` and
+    nt)`` float32), ``shot_ids`` (1-D int64), ``channels`` (``(nshots, nrec)``
+    trace-in-shot header values). Both ``ObsSegyConfig`` and
     ``FromSegyGeometry`` flow through this helper, so when both reference the
-    same file the runner reads it once.
+    same file with the same settings the runner reads it once.
+
+    ``line_frame``: a ``rotation_metadata.json`` (:class:`sweepx.io.geometry.RotatedFrame`)
+    that projects the header easting / northing onto the line; the inline coordinate becomes
+    model x.  Without it the header x is used as model x and y is ignored.
     """
+    import json
+
+    from sweepx.io.geometry import PhysicalGeometry, load_rotation_metadata
     from sweepx.io.segy_index import (
         build_segy_index,
         IndexedShotGatherDataset,
     )
 
-    key = str(Path(path).resolve())
+    key = json.dumps({
+        "path": str(Path(path).resolve()), "byte_map": byte_map,
+        "sz": source_depth_m_override, "rz": receiver_depth_m_override,
+        "scalar": coord_scalar_override, "shots": None if shot_ids is None else [int(s) for s in shot_ids],
+        "frame": None if line_frame is None else str(Path(line_frame).resolve()),
+    }, sort_keys=True)
     if cache is not None and key in cache:
         return cache[key]
 
@@ -43,14 +57,35 @@ def _load_segy_single_file_payload(
     )
     # Materialise obs eagerly (single-file path -> simple).
     ds = IndexedShotGatherDataset(idx, shot_ids=sids)
-    obs = np.stack([ds[i]["obs"] for i in range(len(ds))], axis=0)   # (nshots, nrec, nt)
+    items = [ds[i] for i in range(len(ds))]
     ds.close()
+    obs = np.stack([it["obs"] for it in items], axis=0)              # (nshots, nrec, nt)
+    channels = np.stack([np.asarray(it["receiver_id"], dtype=np.int64) for it in items], axis=0)
 
-    pg = idx.to_physical_geometry(shot_ids=sids)
+    meta = {"byte_map": idx.meta.get("byte_map"), "source": "SEGYIndex"}
+    if line_frame is not None:
+        frame = load_rotation_metadata(line_frame)
+        ax = 0 if frame.target_axis == "x" else 1
+        sl = [idx.lookup_shot(int(s)) for s in sids]
+        src_m = frame.to_model(np.array([[float(s["sx_m"]), float(s["sy_m"])] for s in sl]))
+        rec_m = frame.to_model(np.stack([np.stack([s["rx_m"], s["ry_m"]], -1) for s in sl]))
+        sz = np.array([float(s["sz_m"]) for s in sl])
+        rz = np.stack([s["rz_m"] for s in sl])
+        pg = PhysicalGeometry(
+            sources_xyz_m=np.stack([src_m[:, ax], sz], -1),
+            receivers_xyz_m=np.stack([rec_m[..., ax], rz], -1),
+            dt=float(idx.dt_s), nt=idx.n_samples,
+            meta={**meta, "line_frame": str(line_frame),
+                  "max_abs_crossline_m": float(max(np.abs(src_m[:, 1 - ax]).max(),
+                                                   np.abs(rec_m[..., 1 - ax]).max()))},
+        )
+    else:
+        pg = idx.to_physical_geometry(shot_ids=sids)
     result = {
         "physical_geometry": pg,
         "obs": obs,
         "shot_ids": sids,
+        "channels": channels,
         "n_samples": idx.n_samples,
         "dt_s": idx.dt_s,
     }

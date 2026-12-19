@@ -674,7 +674,7 @@ class PlanStreamingFWIMixin:
         if obs_prepad_samples > 0:
             print(
                 f"[plan-stream] wavelet source_delay_s={obs_prepad_s*1000:.1f} ms "
-                f"→ obs left-shifted by {obs_prepad_samples} samples "
+                f"→ obs rolled later by {obs_prepad_samples} samples "
                 f"(@ effective_dt={effective_dt*1000:.2f} ms) each iter to "
                 f"align syn/obs in the SIREN frame"
             )

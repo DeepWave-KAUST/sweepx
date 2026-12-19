@@ -89,7 +89,7 @@ obs:
 #     # n_receivers_per_shot: null  # cap receivers/shot
 #     # receiver_select: nearest    # "nearest" | "random" | "all"
 # obs: {npy_path: /path/obs.npy}
-# obs: {segy: {path: /path/obs.segy, byte_map: {sx: 73, gx: 81}}}
+# obs: {segy: {path: /path/obs.segy}}   # byte_map only for non-standard headers, 0-based offsets
 # obs: {segy_index: {index_path: /path/index.npz, lazy: true}}
 
 # ═══ Wave-equation physics ════════════════════════════════════════════════════

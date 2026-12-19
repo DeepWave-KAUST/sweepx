@@ -438,7 +438,7 @@ def materialize_plan_dataset(
         obs[..., :prepad] = 0.0
         if verbose:
             print(f"[materialize] source_delay {source_delay_s*1000:.1f} ms -> "
-                  f"obs left-shifted {prepad} samples @ dt={effective_dt*1000:.2f} ms",
+                  f"obs rolled later by {prepad} samples @ dt={effective_dt*1000:.2f} ms",
                   flush=True)
 
     # ---- 8) canonical layout (nshots, nt, nrec, 1) -------------------------

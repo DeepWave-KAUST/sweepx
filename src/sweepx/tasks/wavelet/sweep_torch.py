@@ -99,6 +99,11 @@ class WaveletInversionConfig:
     spatial_order: int = 4
     abcn: int = 40
     free_surface: bool = True
+    # 2-D only: a rotation_metadata.json (sweepx.io.geometry.RotatedFrame) that projects the
+    # easting / northing onto the line; the inline coordinate becomes model x.  Without it
+    # model x is the easting and the northing is ignored, which shortens every offset of a
+    # line that does not run east-west.
+    line_frame: Path | None = None
     inr_hidden_features: int = 64
     inr_hidden_layers: int = 3
     inr_omega0: float = 30.0
@@ -338,7 +343,7 @@ def _apply_torch_filter(data, freqs, dt_s: float, order: int, btype: str | None)
 
 
 def trace_cosine_loss(syn, obs, mask=None, eps: float = 1.0e-8):
-    """Return one minus the mean per-trace cosine similarity.
+    """Return one minus the mean per-trace cosine similarity over live traces.
 
     The input tensors must have time on the last axis and trace dimensions in
     the leading axes. Each trace is demeaned (over the full time axis) before
@@ -353,10 +358,16 @@ def trace_cosine_loss(syn, obs, mask=None, eps: float = 1.0e-8):
     if mask is not None:
         syn_centered = syn_centered * mask
         obs_centered = obs_centered * mask
-    numerator = (syn_centered * obs_centered).sum(dim=-1)
-    syn_norm = syn_centered.square().sum(dim=-1).sqrt()
-    obs_norm = obs_centered.square().sum(dim=-1).sqrt()
-    cosine = numerator / (syn_norm * obs_norm).clamp_min(eps)
+    # A trace that is all zero inside the window (a far trace whose arrival comes
+    # after tmax) counts as cosine 0 with no gradient; sqrt(sum x^2) would give an
+    # infinite derivative there and turn the whole wavelet into NaN.
+    from sweepx.loss._utils import l2_normalize
+    cosine = (l2_normalize(syn_centered, dim=-1, eps=eps) * l2_normalize(obs_centered, dim=-1, eps=eps)).sum(dim=-1)
+    # Average over the traces that have observed signal in the window, so the
+    # reported loss is 0 for a perfect fit however many far traces are dead.
+    live = (obs_centered != 0).any(dim=-1)
+    if bool(live.any()):
+        return 1.0 - cosine[live].mean()
     return 1.0 - cosine.mean()
 
 
@@ -604,6 +615,16 @@ def prepare_wavelet_inversion_data(config: WaveletInversionConfig) -> PreparedWa
     ).astype(np.float64)
 
     is_3d = config.equation == "Acoustic3D"
+    if config.line_frame is not None:
+        if is_3d:
+            raise ValueError("line_frame projects a 2-D line; it does not apply to equation='Acoustic3D'")
+        from sweepx.io.geometry import load_rotation_metadata
+        frame = load_rotation_metadata(config.line_frame)
+        ax = 0 if frame.target_axis == "x" else 1
+        selected_source_xyz_m = selected_source_xyz_m.copy()
+        selected_receiver_xyz_m = selected_receiver_xyz_m.copy()
+        selected_source_xyz_m[:, 0] = frame.to_model(selected_source_xyz_m[:, :2])[:, ax]
+        selected_receiver_xyz_m[..., 0] = frame.to_model(selected_receiver_xyz_m[..., :2])[..., ax]
     dx_m = float(config.dx_m)
     dz_m = float(config.dz_m)
     dy_m = float(config.dy_m if config.dy_m is not None else config.dx_m)
@@ -626,7 +647,9 @@ def prepare_wavelet_inversion_data(config: WaveletInversionConfig) -> PreparedWa
     # nonnegative indices, matching the legacy 2D convention.
     rec_z = selected_receiver_xyz_m[..., 2]
     nz = int(math.ceil(max(config.model_depth_m, rec_z.max() + z_padding_m) / dz_m)) + 1
-    z_origin_m = -z_padding_m
+    # With a free surface the top row IS the sea surface (z = 0): padding above it
+    # would lift the reflecting boundary and give every ghost the wrong delay.
+    z_origin_m = 0.0 if config.free_surface else -z_padding_m
 
     if is_3d:
         src_y = selected_source_xyz_m[:, 1]
@@ -972,10 +995,12 @@ def save_wavelet_outputs(
     # runner reapplies an identical obs shift downstream and syn/obs stay
     # aligned. If obs was NOT shifted (legacy-disabled path), fall back to
     # the wavelet's measured peak so source_delay_s remains self-consistent.
-    if data.observed_delay_s > 0.0:
-        src_delay_s = float(data.observed_delay_s)
-    else:
-        src_delay_s = float(np.argmax(np.abs(wavelet))) * dt_s
+    # The wavelet lives in the frame of the obs it was fitted to, which were
+    # rolled later by ``observed_delay_s``; the FWI runner rolls its obs by
+    # ``source_delay_s`` to reach the same frame. The two must be equal: when
+    # obs were not shifted the wavelet is already in absolute time and needs
+    # no roll (using its peak time here shifted the FWI obs by that much).
+    src_delay_s = float(max(0.0, data.observed_delay_s))
     src_prepad_s = 0.0
     if config.initial_wavelet_path is not None:
         try:

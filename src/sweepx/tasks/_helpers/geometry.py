@@ -144,6 +144,7 @@ def _build_geometry(
             source_depth_m_override=geometry.source_depth_m_override,
             receiver_depth_m_override=geometry.receiver_depth_m_override,
             coord_scalar_override=geometry.coord_scalar_override,
+            line_frame=geometry.line_frame,
             cache=segy_cache,
         )
         # Initial parse always keeps ALL receivers (dedupe=False internally).
@@ -155,6 +156,8 @@ def _build_geometry(
             payload, float(dh),
             dedupe=False, dedup_method=geometry.dedup_method,
         )
+        _check_inside_grid(sources_idx, receivers_idx, shape, float(dh), kind,
+                           line_frame=geometry.line_frame)
         return sources_idx, receivers_idx
     if kind == "from_segy_index":
         if grid_ndim != 2:
@@ -176,6 +179,7 @@ def _build_geometry(
             payload, float(dh),
             dedupe=False, dedup_method=geometry.dedup_method,
         )
+        _check_inside_grid(sources_idx, receivers_idx, shape, float(dh), kind)
         return sources_idx, receivers_idx
     if kind == "from_plan":
         if dh is None:
@@ -220,6 +224,38 @@ def _explicit_geometry_arrays(geometry) -> tuple["np.ndarray", "np.ndarray"]:
         receivers_2d = np.asarray(rec_raw, dtype=np.int64)
         receivers = receivers_2d[None, ...].repeat(sources.shape[0], axis=0)
     return sources, receivers
+
+
+def _check_inside_grid(sources_idx, receivers_idx, shape, dh: float, kind: str,
+                       line_frame=None) -> None:
+    """Raise if any shot or receiver from SEG-Y headers lands outside the model grid.
+
+    The propagator injects nothing at a source outside the grid and records
+    nothing at a receiver outside it, so such a geometry runs without error and
+    gives all-zero synthetics for those traces. Indices are in sweep order
+    ``(x, z)`` / ``(x, y, z)``, the reverse of the model axes ``shape``.
+    """
+    bounds = np.asarray(tuple(shape)[::-1], dtype=np.int64)
+    axes = ("x", "z") if len(bounds) == 2 else ("x", "y", "z")
+    problems = []
+    for what, idx in (("shot", sources_idx), ("receiver", receivers_idx)):
+        a = np.asarray(idx, dtype=np.int64).reshape(-1, len(bounds))
+        out = ~np.all((a >= 0) & (a < bounds), axis=-1)
+        if out.any():
+            rng = ", ".join(
+                f"{ax} {a[:, k].min() * dh:.6g}..{a[:, k].max() * dh:.6g} m"
+                for k, ax in enumerate(axes))
+            problems.append(f"{int(out.sum())} of {len(a)} {what} positions ({rng})")
+    if problems:
+        extent = ", ".join(f"{ax} 0..{(n - 1) * dh:.6g} m" for ax, n in zip(axes, bounds))
+        frame = ("" if line_frame is not None or kind != "from_segy_headers" else
+                 " Without geometry.line_frame the header x is model x as it is"
+                 " (a UTM easting is far outside the model).")
+        raise ValueError(
+            f"geometry {kind}: " + "; ".join(problems) + f" fall outside the model grid "
+            f"({extent}, dh={dh:g} m). Such shots inject nothing and such receivers "
+            f"record nothing. Check byte_map (0-based offsets: sx 72, sy 76, rx 80, "
+            f"ry 84), coord_scalar_override and the line_frame.{frame}")
 
 
 def _segy_geometry_to_grid_indices(payload, dh: float, *, dedupe: bool, dedup_method: str):

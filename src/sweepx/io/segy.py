@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import mmap
 import os
+import re
 import struct
 from pathlib import Path
 from typing import Iterable, Sequence, Tuple
@@ -567,7 +568,216 @@ def write_segy_minimal(
             f.write(encoded[i].tobytes())
 
 
+# =============================================================================
+# Writing shot gathers with full geometry headers (no segyio needed)
+# =============================================================================
+# SEG-Y rev1 trace-header fields written by :func:`write_segy_shots`
+# (0-indexed byte offset, struct code).
+SHOT_HEADER_FIELDS = {
+    "tracl":   (0,   ">i"),   # 1-4    trace sequence number within line
+    "tracr":   (4,   ">i"),   # 5-8    trace sequence number within file
+    "shot":    (8,   ">i"),   # 9-12   FFID
+    "channel": (12,  ">i"),   # 13-16  trace number within the shot
+    "trid":    (28,  ">h"),   # 29-30  trace identification code (1 = seismic)
+    "offset":  (36,  ">i"),   # 37-40  signed source-receiver distance
+    "receiver_elev": (40, ">i"),  # 41-44
+    "source_depth":  (48, ">i"),  # 49-52
+    "receiver_depth": (52, ">i"), # 53-56 (the slot sweepx reads by default)
+    "elev_scalar":  (68,  ">h"),  # 69-70
+    "coord_scalar": (70,  ">h"),  # 71-72
+    "sx":      (72,  ">i"),   # 73-76
+    "sy":      (76,  ">i"),   # 77-80
+    "rx":      (80,  ">i"),   # 81-84
+    "ry":      (84,  ">i"),   # 85-88
+    "coord_units": (88, ">h"),  # 89-90  (1 = length)
+    "delrt":   (108, ">h"),   # 109-110 delay recording time (ms)
+    "ns":      (114, ">H"),   # 115-116
+    "dt":      (116, ">H"),   # 117-118 (microseconds)
+    "cdpx":    (180, ">i"),   # 181-184
+    "cdpy":    (184, ">i"),   # 185-188
+}
+
+
+def _scalar_factor(scalar: int) -> float:
+    """Value a SEG-Y scalar multiplies a stored integer by (negative = divisor, 0 = 1)."""
+    s = int(scalar)
+    if s == 0:
+        return 1.0
+    return float(s) if s > 0 else 1.0 / abs(s)
+
+
+def _text_header_bytes(text: str | None, encoding: str) -> bytes:
+    """40 x 80-character card image, encoded as EBCDIC (``cp037``) or ASCII."""
+    lines = (text or "").splitlines()[:40]
+    cards = []
+    for i in range(40):
+        body = lines[i] if i < len(lines) else ""
+        if not re.match(r"C[ \d]\d ", body):     # already a "C nn " card?  ("COORDINATES" is not)
+            body = f"C{i + 1:2d} {body}"
+        cards.append(body[:80].ljust(80))
+    raw = "".join(cards)
+    if encoding == "ebcdic":
+        return raw.encode("cp037", errors="replace")
+    if encoding == "ascii":
+        return raw.encode("ascii", errors="replace")
+    raise ValueError(f"text_encoding must be 'ebcdic' or 'ascii'; got {encoding!r}")
+
+
+def write_segy_shots(
+    path: str | os.PathLike,
+    data: np.ndarray,
+    *,
+    dt: float,
+    sources_xy_m: np.ndarray,
+    receivers_xy_m: np.ndarray,
+    source_depth_m: float | np.ndarray = 0.0,
+    receiver_depth_m: float | np.ndarray = 0.0,
+    ffid: Sequence[int] | None = None,
+    channel: np.ndarray | None = None,
+    coord_scalar: int = -100,
+    elev_scalar: int = -100,
+    delay_recording_ms: int = 0,
+    text_header: str | None = None,
+    text_encoding: str = "ebcdic",
+    measurement_system: int = 1,
+    sample_format: int = FORMAT_IEEE_FLOAT32,
+    byte_map: dict[str, int] | None = None,
+    binary_dt_us: int | None = None,
+    header_overrides: dict[int, tuple[str, np.ndarray]] | None = None,
+) -> None:
+    """Write shot gathers as a SEG-Y rev1 file with source / receiver geometry headers.
+
+    No segyio required.  Traces are written shot by shot, channel by channel, and every trace
+    gets FFID, channel, signed offset, coordinates (scaled by ``coord_scalar``), depths (scaled
+    by ``elev_scalar``), CDP coordinates, sample count and sample interval.
+
+    Parameters
+    ----------
+    data
+        ``(nshots, nrec, nt)`` samples.
+    dt
+        Sample interval (s), written to the binary header and to every trace header.
+    sources_xy_m, receivers_xy_m
+        ``(nshots, 2)`` and ``(nshots, nrec, 2)`` easting / northing in metres.
+    source_depth_m, receiver_depth_m
+        Depths below the sea surface (m): scalars, ``(nshots,)`` or ``(nshots, nrec)``.
+        Source depth goes to bytes 49-52, receiver depth to 53-56 (the slots
+        :data:`sweepx.io.segy_index.SEGY_REV1_BYTES` reads).
+    ffid
+        Field record number per shot (default ``1..nshots``).
+    channel
+        ``(nshots, nrec)`` channel numbers (default ``1..nrec`` per shot).
+    coord_scalar, elev_scalar
+        SEG-Y scalars (bytes 71-72 and 69-70): negative = divisor, positive = multiplier.
+    delay_recording_ms
+        Bytes 109-110.
+    text_header
+        Up to 40 lines of text for the 3200-byte card image.
+    text_encoding
+        ``"ebcdic"`` (rev1 standard) or ``"ascii"``.
+    measurement_system
+        Binary-header bytes 3255-3256: 1 = metres, 2 = feet.  The coordinates are written as
+        given; this only labels them.
+    sample_format
+        1 (IBM float) or 5 (IEEE float).
+    byte_map
+        Relocate fields: ``{field_name: byte_offset_0_indexed}`` for any key of
+        :data:`SHOT_HEADER_FIELDS`.  The standard slot of a relocated field is left zero.
+    binary_dt_us
+        Sample interval written to the binary header, when it must differ from ``dt`` (the
+        trace headers keep ``dt``).
+    header_overrides
+        ``{byte_offset_0_indexed: (struct_code, values)}`` written last, ``values`` broadcast to
+        ``(nshots, nrec)``.  For fields this writer does not set.
+    """
+    data = np.asarray(data)
+    if data.ndim != 3:
+        raise ValueError(f"write_segy_shots expects (nshots, nrec, nt); got {data.shape}")
+    if sample_format not in (FORMAT_IBM_FLOAT32, FORMAT_IEEE_FLOAT32):
+        raise ValueError(f"write_segy_shots supports formats 1 and 5; got {sample_format}")
+    nshots, nrec, nt = data.shape
+    if nt > 65535:
+        raise ValueError(f"SEG-Y rev1 stores at most 65535 samples per trace; got {nt}")
+    src = np.asarray(sources_xy_m, dtype=np.float64)
+    rec = np.asarray(receivers_xy_m, dtype=np.float64)
+    if src.shape != (nshots, 2):
+        raise ValueError(f"sources_xy_m must be ({nshots}, 2); got {src.shape}")
+    if rec.shape != (nshots, nrec, 2):
+        raise ValueError(f"receivers_xy_m must be ({nshots}, {nrec}, 2); got {rec.shape}")
+    fields = dict(SHOT_HEADER_FIELDS)
+    for name, off in (byte_map or {}).items():
+        if name not in fields:
+            raise ValueError(f"byte_map key {name!r} is not one of {sorted(fields)}")
+        fields[name] = (int(off), fields[name][1])
+    ffid = np.arange(1, nshots + 1) if ffid is None else np.asarray(ffid, dtype=np.int64)
+    if ffid.shape != (nshots,):
+        raise ValueError(f"ffid must have {nshots} entries; got {ffid.shape}")
+    chan = (np.broadcast_to(np.arange(1, nrec + 1), (nshots, nrec)) if channel is None
+            else np.asarray(channel, dtype=np.int64))
+    if chan.shape != (nshots, nrec):
+        raise ValueError(f"channel must be ({nshots}, {nrec}); got {chan.shape}")
+    sdep = np.broadcast_to(np.asarray(source_depth_m, dtype=np.float64), (nshots,))
+    rdep = np.broadcast_to(np.asarray(receiver_depth_m, dtype=np.float64), (nshots, nrec))
+    cf, ef = _scalar_factor(coord_scalar), _scalar_factor(elev_scalar)
+    dt_us = int(round(dt * 1e6))
+    if not 0 < dt_us <= 65535:
+        raise ValueError(f"dt={dt} s does not fit the 16-bit microsecond field")
+
+    def q(v, f):
+        return int(np.round(v / f))
+
+    if sample_format == FORMAT_IEEE_FLOAT32:
+        encoded = np.ascontiguousarray(data, dtype=">f4")
+    else:
+        encoded = ieee_to_ibm(np.ascontiguousarray(data, dtype=np.float32)).astype(">u4")
+    overrides = {}
+    for off, (code, vals) in (header_overrides or {}).items():
+        overrides[int(off)] = (code, np.broadcast_to(np.asarray(vals), (nshots, nrec)))
+
+    with open(Path(path), "wb") as f:
+        f.write(_text_header_bytes(text_header, text_encoding))
+        bh = bytearray(SEGY_BIN_HEADER_SIZE)
+        struct.pack_into(">i", bh, 0, 1)                                   # job id
+        struct.pack_into(">i", bh, 4, 1)                                   # line number
+        struct.pack_into(">H", bh, 12, int(nrec))                          # traces per ensemble
+        struct.pack_into(">H", bh, 16, int(binary_dt_us if binary_dt_us is not None else dt_us))
+        struct.pack_into(">H", bh, 20, int(nt))
+        struct.pack_into(">H", bh, 24, int(sample_format))
+        struct.pack_into(">H", bh, 26, int(nrec))                          # ensemble fold
+        struct.pack_into(">H", bh, 28, 1)                                  # sorting: as recorded
+        struct.pack_into(">H", bh, 54, int(measurement_system))            # 3255-3256
+        struct.pack_into(">H", bh, 300, 0x0100)                            # rev 1.0
+        struct.pack_into(">H", bh, 302, 1)                                 # fixed trace length
+        f.write(bh)
+        seq = 0
+        for s in range(nshots):
+            for r in range(nrec):
+                seq += 1
+                h = bytearray(SEGY_TRACE_HEADER_SIZE)
+                dx, dy = rec[s, r] - src[s]
+                vals = {
+                    "tracl": seq, "tracr": seq, "shot": int(ffid[s]), "channel": int(chan[s, r]),
+                    "trid": 1, "offset": int(np.round(np.sign(dx if dx != 0 else dy) * np.hypot(dx, dy))),
+                    "receiver_elev": q(-rdep[s, r], ef),
+                    "source_depth": q(sdep[s], ef), "receiver_depth": q(rdep[s, r], ef),
+                    "elev_scalar": int(elev_scalar), "coord_scalar": int(coord_scalar),
+                    "sx": q(src[s, 0], cf), "sy": q(src[s, 1], cf),
+                    "rx": q(rec[s, r, 0], cf), "ry": q(rec[s, r, 1], cf), "coord_units": 1,
+                    "delrt": int(delay_recording_ms), "ns": int(nt), "dt": dt_us,
+                    "cdpx": q(0.5 * (src[s, 0] + rec[s, r, 0]), cf),
+                    "cdpy": q(0.5 * (src[s, 1] + rec[s, r, 1]), cf),
+                }
+                for name, (off, code) in fields.items():
+                    struct.pack_into(code, h, off, vals[name])
+                for off, (code, arr) in overrides.items():
+                    struct.pack_into(code, h, off, arr[s, r].item())
+                f.write(h)
+                f.write(encoded[s, r].tobytes())
+
+
 __all__ = [
+    "SHOT_HEADER_FIELDS",
+    "write_segy_shots",
     "SEGY_TEXT_HEADER_SIZE",
     "SEGY_BIN_HEADER_SIZE",
     "SEGY_TRACE_HEADER_SIZE",

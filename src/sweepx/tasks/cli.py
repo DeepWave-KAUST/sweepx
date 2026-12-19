@@ -1163,6 +1163,7 @@ def _cmd_estimate_wavelet(args) -> int:
         prefit_steps=int(args.prefit_steps),
         prefit_lr=float(args.prefit_lr),
         initial_wavelet_prior_weight=float(args.initial_wavelet_prior_weight),
+        line_frame=(Path(args.line_frame).expanduser().resolve() if args.line_frame is not None else None),
         command=" ".join(_shlex.quote(a) for a in [sys.executable, *sys.argv]),
     )
     out_path = run_wavelet_inversion(cfg)
@@ -1857,7 +1858,12 @@ def _add_estimate_wavelet_parser(subparsers):
     ew.add_argument("--filter-order", type=int, default=4)
     ew.add_argument("--spatial-order", type=int, default=4)
     ew.add_argument("--abcn", type=int, default=40)
-    ew.add_argument("--free-surface", action=argparse.BooleanOptionalAction, default=True)
+    ew.add_argument("--free-surface", action=argparse.BooleanOptionalAction, default=True,
+                    help="Free surface on the top row, which is then the sea surface (z = 0; "
+                         "--z-padding-m only pads below the deepest receiver).")
+    ew.add_argument("--line-frame", default=None, metavar="JSON",
+                    help="2-D only: rotation_metadata.json projecting easting/northing onto the "
+                         "line; the inline coordinate becomes model x (default: easting).")
     ew.add_argument("--inr-hidden-features", type=int, default=64)
     ew.add_argument("--inr-hidden-layers", type=int, default=3)
     ew.add_argument("--inr-first-omega0", type=float, default=30.0)

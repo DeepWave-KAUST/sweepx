@@ -245,12 +245,13 @@ Derive sources / receivers from a **single** SEG-Y file's trace headers.
 |---|---|---|---|
 | `kind` | `'from_segy_headers'` | `'from_segy_headers'` |  |
 | `path` | path | **required** |  |
-| `byte_map` | dict[str, int] \| null | `null` | 0-based byte offsets inside the 240-byte trace header, keys from `sweepx.io.segy_index.SEGY_REV1_BYTES` (`sx`, `sy`, `rx`, `ry`, `shot`, `coord_scalar`, `source_depth`, `receiver_depth`, ...). Unknown keys (e.g. `gx`) are ignored silently; a 1-based value (`sx: 73`) reads the wrong bytes. |
+| `byte_map` | dict[str, int] \| null | `null` | 0-based byte offsets inside the 240-byte trace header, keys from `sweepx.io.segy_index.SEGY_REV1_BYTES` (`sx`, `sy`, `rx`, `ry`, `shot`, `coord_scalar`, `source_depth`, `receiver_depth`, ...). Leave it out for standard headers. Rejected on load: unknown keys (e.g. `gx`; the receiver keys are `rx`, `ry`), offsets outside the header, and the 1-based byte number of a standard slot (`sx: 73`). Shots or receivers that land outside the model grid are rejected too. |
 | `source_depth_m_override` | float \| null | `null` |  |
 | `receiver_depth_m_override` | float \| null | `null` |  |
 | `coord_scalar_override` | float \| null | `null` |  |
 | `dedupe` | bool | `true` |  |
 | `dedup_method` | `'nearest'` \| `'first'` | `'nearest'` |  |
+| `line_frame` | path \| null | `null` | rotation_metadata.json (sweepx.io.geometry.RotatedFrame) projecting the header easting / northing onto the line: inline -> model x. |
 
 ## FromSegyIndexGeometry
 
@@ -807,6 +808,7 @@ Single-file SEG-Y observed-data loader (Option A).
 | `receiver_depth_m_override` | float \| null | `null` |  |
 | `coord_scalar_override` | float \| null | `null` |  |
 | `shot_ids` | list[int] \| null | `null` | subset; default = all |
+| `line_frame` | path \| null | `null` | Same meaning as FromSegyGeometry.line_frame; give both the same value. |
 
 ## ObsSegyIndexConfig
 

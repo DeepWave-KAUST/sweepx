@@ -105,9 +105,19 @@ geometry:
 # geometry:
 #   kind: from_segy_headers         # single SEG-Y file's trace headers
 #   path: /path/line.segy
-#   byte_map: {sx: 73, sy: 77, gx: 81, gy: 85}
+#   byte_map: {source_depth: 44}     # only for non-standard headers: 0-based offsets
+#                                   # (standard byte N is offset N-1); keys sx sy rx ry
+#                                   # shot trace_in_shot coord_scalar source_depth
+#                                   # receiver_depth source_elev receiver_elev
 #   dedupe: true
 #   dedup_method: nearest
+#   line_frame: /path/rotation_metadata.json  # 2-D line not along x: project easting/northing
+#                                   # onto the line (RotatedFrame); the inline coordinate is model x.
+#                                   # Without it model x = header x and y is ignored.
+#   source_depth_m_override: 6.0    # constant depths when the depth bytes (49-52 / 53-56) are empty
+#   receiver_depth_m_override: 10.0
+#   coord_scalar_override: null     # replace the header coordinate scalar (bytes 71-72)
+#   # obs.segy must name the same file with the same byte_map / overrides / line_frame.
 # geometry:
 #   kind: from_segy_index           # pre-built sweepx.io.SEGYIndex (multi-file)
 #   index_path: /path/index.npz
@@ -161,7 +171,9 @@ obs:
 # obs:
 #   npy_path: /path/obs.npy         # pre-computed (nshot, nrec, nt) array
 # obs:
-#   segy: {path: /path/obs.segy, byte_map: {sx: 73, gx: 81}}      # single SEG-Y
+#   segy: {path: /path/obs.segy}  # single SEG-Y; byte_map as in geometry (0-based)
+#   # also: line_frame, source_depth_m_override, receiver_depth_m_override,
+#   # coord_scalar_override, shot_ids (subset of FFIDs) -- same meaning as in geometry
 # obs:
 #   segy_index: {index_path: /path/index.npz, lazy: true}         # multi-file lazy
 

@@ -432,6 +432,14 @@ class FromFileGeometry(_Forbid):
     receivers_file: Path
 
 
+def _validated_byte_map(v):
+    """Shared check for the SEG-Y ``byte_map`` fields (0-based offsets, known keys)."""
+    if v is None:
+        return None
+    from sweepx.io.segy_index import validate_byte_map
+    return validate_byte_map(v)
+
+
 class FromSegyGeometry(_Forbid):
     """Derive sources / receivers from a **single** SEG-Y file's trace headers.
 
@@ -446,12 +454,21 @@ class FromSegyGeometry(_Forbid):
 
     kind: Literal["from_segy_headers"] = "from_segy_headers"
     path: Path
-    byte_map: dict[str, int] | None = None      # rev1 defaults if None
+    byte_map: dict[str, int] | None = None      # 0-based offsets; rev1 defaults if None
+
+    @field_validator("byte_map")
+    @classmethod
+    def _check_byte_map(cls, v):
+        return _validated_byte_map(v)
     source_depth_m_override: float | None = None
     receiver_depth_m_override: float | None = None
     coord_scalar_override: float | None = None
     dedupe: bool = True
     dedup_method: Literal["nearest", "first"] = "nearest"
+    # rotation_metadata.json (sweepx.io.geometry.RotatedFrame) projecting the
+    # header easting / northing onto the line: inline -> model x. None = the
+    # header x is model x and y is ignored. Give obs.segy the same value.
+    line_frame: Path | None = None
 
 
 class FromSegyIndexGeometry(_Forbid):
@@ -1967,11 +1984,18 @@ class ObsSegyConfig(_Forbid):
     """
 
     path: Path
-    byte_map: dict[str, int] | None = None
+    byte_map: dict[str, int] | None = None      # 0-based offsets; rev1 defaults if None
     source_depth_m_override: float | None = None
     receiver_depth_m_override: float | None = None
     coord_scalar_override: float | None = None
     shot_ids: list[int] | None = None       # subset; default = all
+
+    @field_validator("byte_map")
+    @classmethod
+    def _check_byte_map(cls, v):
+        return _validated_byte_map(v)
+    # Same meaning as FromSegyGeometry.line_frame; give both the same value.
+    line_frame: Path | None = None
 
 
 class ObsSegyIndexConfig(_Forbid):
