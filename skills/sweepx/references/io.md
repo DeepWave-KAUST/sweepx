@@ -46,8 +46,9 @@ keyed as in `SEGY_REV1_BYTES`:
 | `receiver_elev` | 104 | 105-108 |
 
 Override with `byte_map={...}` (Python), `byte_map:` (task YAML) or
-`--byte-map KEY=BYTE` (`build-index`). Unknown keys (`gx`, `gy`, `fldr`, ...)
-are ignored without an error, and a 1-based value reads the wrong bytes:
+`--byte-map KEY=BYTE` (`build-index`), with 0-based offsets. Unknown keys
+(`gx`, `gy`, `fldr`, ...), offsets outside the header and the 1-based byte
+number of a standard slot (`sx: 73`) raise `ValueError`:
 
 ```python
 import struct
@@ -76,8 +77,10 @@ print(SEGYReader("line.sgy").dt, SEGYReader("line.sgy").n_samples)   # binary he
 
 idx = build_segy_index(["line.sgy"], num_workers=1)    # headers only; parallel over files
 print(idx.n_shots, idx.n_traces, idx.sx_m[[0, nrec]], idx.rx_m[:2])  # metres, scalar applied
-bad = build_segy_index(["line.sgy"], byte_map={"sx": 73}, num_workers=1)
-print("1-based sx reads:", bad.sx_m[0])                # garbage, no error
+try:
+    build_segy_index(["line.sgy"], byte_map={"sx": 73}, num_workers=1)
+except ValueError as e:
+    print("rejected:", e)                              # 1-based byte number of sx
 idx.save("index.npz"); idx = SEGYIndex.load("index.npz")
 
 plan = idx.to_seismic_plan(grouping="csg", offset_min_m=200.0)   # one group per shot

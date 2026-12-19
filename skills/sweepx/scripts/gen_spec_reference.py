@@ -84,8 +84,10 @@ ERRATA = {
     ("FromSegyGeometry", "byte_map"): (
         "0-based byte offsets inside the 240-byte trace header, keys from "
         "`sweepx.io.segy_index.SEGY_REV1_BYTES` (`sx`, `sy`, `rx`, `ry`, `shot`, "
-        "`coord_scalar`, `source_depth`, `receiver_depth`, ...). Unknown keys (e.g. `gx`) "
-        "are ignored silently; a 1-based value (`sx: 73`) reads the wrong bytes."),
+        "`coord_scalar`, `source_depth`, `receiver_depth`, ...). Leave it out for standard "
+        "headers. Rejected on load: unknown keys (e.g. `gx`; the receiver keys are `rx`, `ry`), "
+        "offsets outside the header, and the 1-based byte number of a standard slot "
+        "(`sx: 73`). Shots or receivers that land outside the model grid are rejected too."),
     ("ObsSegyConfig", "byte_map"): "Same convention as `FromSegyGeometry.byte_map`.",
     ("StageSpec", "dh_m"): (
         "Grid spacing of this stage. Unset: the PREVIOUS stage's value on the conventional "

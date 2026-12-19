@@ -130,9 +130,10 @@ load fine and are wrong; `scripts/validate_spec.py --preflight` flags most:
   on the stage that returns to the native grid. `bandpass` is not inherited.
 - **Dataset models do not set `grid.dh`**: `marmousi:2d-demo` is at 12.5 m
   (`downsample: 2` doubles it); set `grid.dh` to match.
-- **SEG-Y `byte_map`** offsets are 0-based (`sx: 72`, not 73); `gx`/`gy` are
-  unknown keys and silently ignored (use `rx`/`ry`). The bundled templates
-  show the wrong form.
+- **SEG-Y `byte_map`** offsets are 0-based (`sx: 72`, not 73) and the receiver
+  keys are `rx`/`ry` (not `gx`/`gy`); anything else raises. Leave it out for
+  standard headers. A geometry whose shots or receivers land outside the model
+  grid raises too (usually a missing `line_frame` or a wrong scalar).
 - **Marine data**: `physics.free_surface: true` (default `false`) plus a
   `water:` block from the seabed. Never hand-roll a water mask or threshold
   1500 m/s: the runner rebuilds it on every stage grid.

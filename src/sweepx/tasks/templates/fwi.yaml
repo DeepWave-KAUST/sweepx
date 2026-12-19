@@ -105,7 +105,10 @@ geometry:
 # geometry:
 #   kind: from_segy_headers         # single SEG-Y file's trace headers
 #   path: /path/line.segy
-#   byte_map: {sx: 73, sy: 77, gx: 81, gy: 85}
+#   byte_map: {source_depth: 44}     # only for non-standard headers: 0-based offsets
+#                                   # (standard byte N is offset N-1); keys sx sy rx ry
+#                                   # shot trace_in_shot coord_scalar source_depth
+#                                   # receiver_depth source_elev receiver_elev
 #   dedupe: true
 #   dedup_method: nearest
 #   line_frame: /path/rotation_metadata.json  # 2-D line not along x: project easting/northing
@@ -168,7 +171,7 @@ obs:
 # obs:
 #   npy_path: /path/obs.npy         # pre-computed (nshot, nrec, nt) array
 # obs:
-#   segy: {path: /path/obs.segy, byte_map: {sx: 73, gx: 81}}      # single SEG-Y
+#   segy: {path: /path/obs.segy}  # single SEG-Y; byte_map as in geometry (0-based)
 #   # also: line_frame, source_depth_m_override, receiver_depth_m_override,
 #   # coord_scalar_override, shot_ids (subset of FFIDs) -- same meaning as in geometry
 # obs:

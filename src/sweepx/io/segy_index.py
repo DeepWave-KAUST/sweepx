@@ -58,6 +58,49 @@ SEGY_REV1_BYTES = {
     "receiver_depth":    52,   # 53-56  (typical)
 }
 
+# Width in bytes of each field above (coord_scalar is int16, the rest int32).
+_SEGY_FIELD_WIDTH = {"coord_scalar": 2}
+
+# Names other tools use for the receiver coordinates.
+_BYTE_MAP_ALIASES = {"gx": "rx", "gy": "ry", "rec_x": "rx", "rec_y": "ry",
+                     "src_x": "sx", "src_y": "sy", "ffid": "shot"}
+
+
+def validate_byte_map(byte_map: dict | None) -> dict:
+    """Check a header ``byte_map`` override and return it as ``{key: int}``.
+
+    Keys must be keys of :data:`SEGY_REV1_BYTES`; values are 0-based offsets
+    into the 240-byte trace header (the SEG-Y standard numbers bytes from 1,
+    so standard byte 73 is offset 72). Raises ``ValueError`` for an unknown
+    key (e.g. ``gx``), an offset that does not fit in the header, and an
+    offset one past a field's standard slot (``sx: 73``), which is the
+    1-based byte number of that field and would read misaligned bytes.
+    """
+    out: dict[str, int] = {}
+    for key, value in (byte_map or {}).items():
+        if key not in SEGY_REV1_BYTES:
+            hint = (f" (did you mean {_BYTE_MAP_ALIASES[key]!r}?)"
+                    if key in _BYTE_MAP_ALIASES else "")
+            raise ValueError(
+                f"byte_map key {key!r} is not one of {sorted(SEGY_REV1_BYTES)}{hint}")
+        if isinstance(value, bool) or int(value) != value:
+            raise ValueError(f"byte_map[{key!r}] must be an integer offset; got {value!r}")
+        off = int(value)
+        width = _SEGY_FIELD_WIDTH.get(key, 4)
+        if not 0 <= off <= 240 - width:
+            raise ValueError(
+                f"byte_map[{key!r}]={off} does not fit in the 240-byte trace header "
+                f"(0-based offset, {width}-byte field: 0..{240 - width})")
+        std = SEGY_REV1_BYTES[key]
+        if off == std + 1:
+            raise ValueError(
+                f"byte_map[{key!r}]={off} is the 1-based SEG-Y byte number of the "
+                f"standard {key!r} slot (bytes {std + 1}-{std + width}); byte_map "
+                f"takes 0-based offsets: {key}: {std}, or leave {key!r} out to use "
+                f"the standard slot")
+        out[key] = off
+    return out
+
 
 # ============================================================================
 # SEGYIndex
@@ -364,7 +407,8 @@ def build_segy_index(
     byte_map
         Trace-header byte-offset overrides. Defaults to SEG-Y rev1 standard
         (:data:`SEGY_REV1_BYTES`). Override per-key, e.g.
-        ``{"source_depth": 44}`` for an OBN airgun depth.
+        ``{"source_depth": 44}`` for an OBN airgun depth. Offsets are 0-based
+        (standard byte 49 is offset 48); checked by :func:`validate_byte_map`.
     source_depth_m_override, receiver_depth_m_override
         If the SEG-Y file's depth bytes are zero (or unreliable), use these
         instead. Common case for marine streamers.
@@ -386,8 +430,7 @@ def build_segy_index(
     if not paths:
         raise ValueError("paths must be non-empty.")
     bm = dict(SEGY_REV1_BYTES)
-    if byte_map:
-        bm.update(byte_map)
+    bm.update(validate_byte_map(byte_map))
 
     paths_list = [str(Path(p)) for p in paths]
 
@@ -519,4 +562,5 @@ __all__ = [
     "build_segy_index",
     "IndexedShotGatherDataset",
     "SEGY_REV1_BYTES",
+    "validate_byte_map",
 ]
