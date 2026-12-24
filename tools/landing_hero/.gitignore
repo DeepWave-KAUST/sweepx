@@ -7,3 +7,7 @@ frames/
 symbolic_physics.npz
 symbolic_physics*.png
 apple_silicon*.png
+datasets.npz
+sem_doubling.npz
+sem_specfem.npz
+new_038*.png

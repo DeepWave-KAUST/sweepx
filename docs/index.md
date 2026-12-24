@@ -46,40 +46,40 @@ hide:
 <h2 class="sweep-new__title">Recently shipped.</h2>
 <p class="sweep-new__lede">The latest user-visible additions across the stack. The badge says where each one lives: a released version you get from <code>pip install</code>, or <span class="sweep-new__badge sweep-new__badge--dev">dev</span> for what is merged but not yet on PyPI — these docs are built from the development branch.</p>
 <div class="sweep-new__grid">
-  <a class="sweep-new__card" href="solver/dev/host_core/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name"><code>impl='c'</code> on the CPU</div>
-    <div class="sweep-new__desc">The CUDA core's kernels, compiled a second time by g++ with OpenMP: the same drivers, boundary saving and checkpointing, on a CPU device. The Linux wheel ships this host core prebuilt, so <code>impl='auto'</code> takes it with no compiler, 1.2–18× faster than eager at 8–28 threads.</div>
+  <a class="sweep-new__card" href="solver/user-guide/datasets/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Open data sets in one line</div>
+    <div class="sweep-new__desc"><code>sweep.datasets</code> gains seven: marine lines from the North Sea and the Atlantic, land vibroseis from Utah, Ontario, Indiana and Poland, and a global anisotropic model with its seismograms. Each comes with positions, a license, a citation and a header that says how the data were processed.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/getting-started/installation/#macos-apple-silicon">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">Runs on Apple silicon</div>
-    <div class="sweep-new__desc">On a Mac, sweep runs on the Apple GPU (MPS) or the CPU through the eager backend. MPS has no float64, and 0.3.6 cast to it while building an equation; that setup work now runs on the CPU. On an M3 Max, 42 of the 62 example notebooks run to the end.</div>
+  <a class="sweep-new__card" href="solver/notebooks/sem/64_sem_specfem2d_input/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">SPECFEM2D cases as they are</div>
+    <div class="sweep-new__desc"><code>read_specfem2d(path).to_sweep()</code> sets a SPECFEM2D case up on its own mesh: fluids, solids, topography, SH waves, attenuation. With no absorbing layer the records are SPECFEM2D’s to round-off in float64, and autograd gives the gradients. What it cannot reproduce it refuses by name.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/sensitivity/46_hessian_vector_product/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">Hessian-vector products</div>
-    <div class="sweep-new__desc"><code>sweep.autodiff</code> gives Jacobian-, Gauss-Newton- and Hessian-vector products of any propagator and loss in one call: the exact forward-mode route where there is one, a difference of two gradients elsewhere, <code>impl='c'</code> included. <code>hessian_vector_products</code> runs K directions in one pass.</div>
+  <a class="sweep-new__card" href="solver/notebooks/sem/63_sem_doubling_layers/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Coarser elements where the rock is faster</div>
+    <div class="sweep-new__desc"><code>suggest_grading(coarsen=True)</code> makes 2-D spectral elements taller and wider with the wave speed, joined by doubling bricks with no hanging nodes. The notebook’s mesh goes from 8800 elements to 3344 and its records change by 0.1&nbsp;%.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/user-guide/parallel/#the-eager-propagator">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">Domain decomposition by autograd</div>
-    <div class="sweep-new__desc"><code>ModelParallel</code> splits an <code>impl='eager'</code> propagator into one tile per GPU — x strips in 2-D, x/y tiles in 3-D — and swaps halos through a differentiable NCCL exchange, so <code>loss.backward()</code> gives the full model and wavelet gradients. Any equation whose step is local in x runs with no DD code of its own.</div>
+  <a class="sweep-new__card" href="solver/user-guide/proptorch-arguments/#call-arguments">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">A model per shot</div>
+    <div class="sweep-new__desc">Pass models of shape <code>(nshots, *spatial)</code> and shot <code>b</code> runs in <code>model[b]</code>, with its gradient back per shot. 29 of the 34 finite-difference equations take them, in 2-D and 3-D; with <code>impl='c'</code> each record equals the single-shot run bit for bit.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/wavefields/86_wavefield_off_grid_locations/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">Sources and receivers between grid points</div>
-    <div class="sweep-new__desc"><code>location_interp='linear'</code> or <code>'hicks'</code> takes fractional grid indices and spreads each point over its neighbours (Hicks, 2002), on eager and <code>impl='c'</code>, in every memory mode. Off-grid receivers matched the analytic solution to 1 % at 15 Hz, against 14 % rounded to the grid.</div>
+  <a class="sweep-new__card" href="solver/notebooks/wavefields/104_choosing_an_equation/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Find the equation you need</div>
+    <div class="sweep-new__desc"><code>sweep find physics=elastic symmetry=tti ndim=3</code> lists the finite-difference and spectral-element classes that meet the conditions, with their models and what each supports. <code>select</code> returns the one that is left, or says what to state to tell the rest apart.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/examples/from-scratch/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge">v0.3.7</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">FWI from scratch</div>
-    <div class="sweep-new__desc">Eight notebooks build an acoustic finite-difference modeller and FWI in plain PyTorch, one step at a time: stencils, time stepping and stability, absorbing boundaries, autograd gradients, a hand-written adjoint, Marmousi, and at the end the same problem in a few lines of <code>sweep</code>.</div>
+  <a class="sweep-new__card" href="solver/user-guide/memory/#bs-custom-gradient">
+    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Custom gradients and imaging in little memory</div>
+    <div class="sweep-new__desc"><code>register_gradient</code> and <code>imaging()</code> now run under <code>BoundarySaving()</code> on the eager backend. An elastic Born gradient on 420 × 720 cells takes 1.8 GB for 5000 steps, where the full tape takes 16 GB for 400.</div>
   </a>
 
 </div>
@@ -109,17 +109,18 @@ hide:
   <div class="sweep-road__col">
     <div class="sweep-road__hd">In the works</div>
     <div class="sweep-road__group sweep-road__group--merged">
-      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>Next release<span class="sweep-road__n">1</span></div>
+      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>Next release<span class="sweep-road__n">4</span></div>
       <ul class="sweep-road__todo">
+        <li><div class="sweep-road__name">Seven more open data sets</div><div class="sweep-road__desc">Field records and a global model, in <code>sweep.datasets</code>.</div></li>
+        <li><div class="sweep-road__name">SPECFEM2D examples as they are</div><div class="sweep-road__desc"><code>PropSEM.from_mesh</code> reads the mesh; traces match to round-off.</div></li>
+        <li><div class="sweep-road__name">Graded spectral-element meshes</div><div class="sweep-road__desc">Doubling layers that coarsen the mesh with depth.</div></li>
         <li><div class="sweep-road__name">Loss functions checked against their papers</div><div class="sweep-road__desc">Merged into sweepx; ships with the next release.</div></li>
       </ul>
     </div>
     <div class="sweep-road__group sweep-road__group--wip">
-      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>In progress<span class="sweep-road__n">5</span></div>
+      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>In progress<span class="sweep-road__n">3</span></div>
       <ul class="sweep-road__todo">
         <li><div class="sweep-road__name">Whole-Earth wave propagation</div><div class="sweep-road__desc">Cubed-sphere spectral elements with adjoints, checked against SPECFEM3D_GLOBE.</div></li>
-        <li><div class="sweep-road__name">Graded spectral-element meshes</div><div class="sweep-road__desc">Doubling layers that coarsen the mesh with depth.</div></li>
-        <li><div class="sweep-road__name">SPECFEM2D examples as they are</div><div class="sweep-road__desc"><code>PropSEM.from_mesh</code> reads the mesh; traces match to round-off.</div></li>
         <li><div class="sweep-road__name">Check a task before it runs</div><div class="sweep-road__desc"><code>sweepx tasks validate</code> with the exact stability limit.</div></li>
         <li><div class="sweep-road__name">Windows builds of the CUDA core</div></li>
       </ul>
