@@ -86,7 +86,7 @@ extra:
   # each release. Images are WebP in docs/figures/landing/new/, made by the
   # scripts in tools/landing_hero/.
   spotlight:
-    - release: dev
+    - release: sweep 0.3.8
       topic: Data sets
       title: Open data sets in one line
       text: >-
@@ -106,7 +106,7 @@ extra:
           url: solver/user-guide/datasets/
         - label: Licenses and citations
           url: solver/user-guide/datasets/#licensing
-    - release: dev
+    - release: sweep 0.3.8
       topic: SPECFEM2D input
       title: Run your SPECFEM2D case as it is
       text: >-
@@ -121,7 +121,7 @@ extra:
           url: solver/notebooks/sem/64_sem_specfem2d_input/
         - label: Guide
           url: solver/user-guide/sem/#specfem2d-input
-    - release: dev
+    - release: sweep 0.3.8
       topic: Spectral elements
       title: Coarser elements where the rock is faster
       text: >-

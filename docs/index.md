@@ -47,37 +47,37 @@ hide:
 <p class="sweep-new__lede">The latest user-visible additions across the stack. The badge says where each one lives: a released version you get from <code>pip install</code>, or <span class="sweep-new__badge sweep-new__badge--dev">dev</span> for what is merged but not yet on PyPI — these docs are built from the development branch.</p>
 <div class="sweep-new__grid">
   <a class="sweep-new__card" href="solver/user-guide/datasets/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweep 0.3.8</span><span class="sweep-new__date">2026-12</span></div>
     <div class="sweep-new__name">Open data sets in one line</div>
     <div class="sweep-new__desc"><code>sweep.datasets</code> gains seven: marine lines from the North Sea and the Atlantic, land vibroseis from Utah, Ontario, Indiana and Poland, and a global anisotropic model with its seismograms. Each comes with positions, a license, a citation and a header that says how the data were processed.</div>
   </a>
 
   <a class="sweep-new__card" href="solver/notebooks/sem/64_sem_specfem2d_input/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweep 0.3.8</span><span class="sweep-new__date">2026-12</span></div>
     <div class="sweep-new__name">SPECFEM2D cases as they are</div>
     <div class="sweep-new__desc"><code>read_specfem2d(path).to_sweep()</code> sets a SPECFEM2D case up on its own mesh: fluids, solids, topography, SH waves, attenuation. With no absorbing layer the records are SPECFEM2D’s to round-off in float64, and autograd gives the gradients. What it cannot reproduce it refuses by name.</div>
   </a>
 
   <a class="sweep-new__card" href="solver/notebooks/sem/63_sem_doubling_layers/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweep 0.3.8</span><span class="sweep-new__date">2026-12</span></div>
     <div class="sweep-new__name">Coarser elements where the rock is faster</div>
     <div class="sweep-new__desc"><code>suggest_grading(coarsen=True)</code> makes 2-D spectral elements taller and wider with the wave speed, joined by doubling bricks with no hanging nodes. The notebook’s mesh goes from 8800 elements to 3344 and its records change by 0.1&nbsp;%.</div>
   </a>
 
   <a class="sweep-new__card" href="solver/user-guide/proptorch-arguments/#call-arguments">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweep 0.3.8</span><span class="sweep-new__date">2026-12</span></div>
     <div class="sweep-new__name">A model per shot</div>
     <div class="sweep-new__desc">Pass models of shape <code>(nshots, *spatial)</code> and shot <code>b</code> runs in <code>model[b]</code>, with its gradient back per shot. 29 of the 34 finite-difference equations take them, in 2-D and 3-D; with <code>impl='c'</code> each record equals the single-shot run bit for bit.</div>
   </a>
 
-  <a class="sweep-new__card" href="solver/notebooks/wavefields/104_choosing_an_equation/">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
-    <div class="sweep-new__name">Find the equation you need</div>
-    <div class="sweep-new__desc"><code>sweep find physics=elastic symmetry=tti ndim=3</code> lists the finite-difference and spectral-element classes that meet the conditions, with their models and what each supports. <code>select</code> returns the one that is left, or says what to state to tell the rest apart.</div>
+  <a class="sweep-new__card" href="loss/examples/">
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweepx 0.4.3</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__name">Over 50 misfit functions</div>
+    <div class="sweep-new__desc"><code>sweepx.loss</code> gains 19, among them unbalanced and sliced optimal transport, dynamic warping, source-independent and multiscale SSIM misfits. The losses are tested against the equations of their papers, and 36 example pages repeat published figures and experiments.</div>
   </a>
 
   <a class="sweep-new__card" href="solver/user-guide/memory/#bs-custom-gradient">
-    <div class="sweep-new__hd"><span class="sweep-new__badge sweep-new__badge--dev">dev</span><span class="sweep-new__date">2026-12</span></div>
+    <div class="sweep-new__hd"><span class="sweep-new__badge">sweep 0.3.8</span><span class="sweep-new__date">2026-12</span></div>
     <div class="sweep-new__name">Custom gradients and imaging in little memory</div>
     <div class="sweep-new__desc"><code>register_gradient</code> and <code>imaging()</code> now run under <code>BoundarySaving()</code> on the eager backend. An elastic Born gradient on 420 × 720 cells takes 1.8 GB for 5000 steps, where the full tape takes 16 GB for 400.</div>
   </a>
@@ -95,6 +95,7 @@ hide:
   <div class="sweep-road__col">
     <div class="sweep-road__hd">Released</div>
     <ol class="sweep-road__line">
+      <li><span class="sweep-road__date">Dec 2026</span><div><div class="sweep-road__what">Open data sets, SPECFEM2D cases, graded meshes, 19 more misfits</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.8</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.3</span></div></div></li>
       <li><span class="sweep-road__date">Dec 2026</span><div><div class="sweep-road__what">Symbolic PDEs, CPU core, Apple silicon, MCP agent</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.7</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.2</span></div></div></li>
       <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">Spectral elements, poroelastic waves, elastic Born</div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--solver">solver 0.3.6</span> <span class="sweep-road__sep">·</span> <span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.1</span></div></div></li>
       <li><span class="sweep-road__date">Oct 2026</span><div><div class="sweep-road__what">One toolkit package and <code>sweepx.opt</code></div><div class="sweep-road__vers"><span class="sweep-road__v sweep-road__v--sweepx">sweepx 0.4.0</span></div></div></li>
@@ -108,15 +109,6 @@ hide:
   </div>
   <div class="sweep-road__col">
     <div class="sweep-road__hd">In the works</div>
-    <div class="sweep-road__group sweep-road__group--merged">
-      <div class="sweep-road__gh"><span class="sweep-road__dot"></span>Next release<span class="sweep-road__n">4</span></div>
-      <ul class="sweep-road__todo">
-        <li><div class="sweep-road__name">Seven more open data sets</div><div class="sweep-road__desc">Field records and a global model, in <code>sweep.datasets</code>.</div></li>
-        <li><div class="sweep-road__name">SPECFEM2D examples as they are</div><div class="sweep-road__desc"><code>PropSEM.from_mesh</code> reads the mesh; traces match to round-off.</div></li>
-        <li><div class="sweep-road__name">Graded spectral-element meshes</div><div class="sweep-road__desc">Doubling layers that coarsen the mesh with depth.</div></li>
-        <li><div class="sweep-road__name">Loss functions checked against their papers</div><div class="sweep-road__desc">Merged into sweepx; ships with the next release.</div></li>
-      </ul>
-    </div>
     <div class="sweep-road__group sweep-road__group--wip">
       <div class="sweep-road__gh"><span class="sweep-road__dot"></span>In progress<span class="sweep-road__n">3</span></div>
       <ul class="sweep-road__todo">
