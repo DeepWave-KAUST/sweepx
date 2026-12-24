@@ -14,14 +14,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap
 from scipy.ndimage import uniform_filter1d
+
+import sweepx.tasks.viz.colormaps  # noqa: F401  registers sweep_vp
 
 HERE = pathlib.Path(__file__).parent
 CARD, PAPER, INK, ORANGE = "#DDD8CD", "#F4F1EA", "#1D1D1F", "#ED8B2E"
-# the models' colours: slow to fast, the site's lime-teal-navy the other way round
-MODEL = LinearSegmentedColormap.from_list(
-    "model", ["#F6F1C9", "#BCC83C", "#22B889", "#1AA690", "#16708A", "#123B5D"])
+MODEL = "sweep_vp"                    # the toolkit's velocity colours, white at water speed
 
 
 def label(ax, text, size, color=INK, x=0.03, y=0.05):
@@ -82,7 +81,7 @@ def specfem(out):
     ax = fig.add_axes([0.03, 0.47, 0.94, 0.49])
     for e in range(len(d["vp"])):
         ax.pcolormesh(d["x"][e], d["z"][e], d["vp"][e], shading="gouraud", cmap=MODEL,
-                      vmin=d["vp"].min() - 150, vmax=d["vp"].max() + 250)
+                      vmin=d["vp"].min() - 150, vmax=d["vp"].max() + 900)
     ax.add_collection(LineCollection(d["sides"], colors=INK, linewidths=0.9, alpha=0.45))
     ax.plot(*d["sources"].T, "*", color=ORANGE, ms=30, mec="white", mew=1.6)
     ax.plot(*d["receivers"].T, "v", color="white", ms=15, mec=INK, mew=1.4)
@@ -114,7 +113,7 @@ def doubling(out):
     fig = plt.figure(figsize=(12, 8.14), dpi=100, facecolor=PAPER)
     for i, name in enumerate(("uniform", "doubled")):
         ax = fig.add_axes([0.503 * i, 0.13, 0.497, 0.87])
-        ax.imshow(vp, cmap=MODEL, aspect="auto", interpolation="bilinear", vmin=1300, vmax=6900,
+        ax.imshow(vp, cmap=MODEL, aspect="auto", interpolation="bilinear", vmin=1300, vmax=7600,
                   extent=(0, (vp.shape[1] - 1) * dh, (vp.shape[0] - 1) * dh, 0))
         ax.add_collection(LineCollection(d[name], colors="white", linewidths=1.5, alpha=0.9))
         ax.set_xlim(2200, 3800)
