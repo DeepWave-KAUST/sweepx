@@ -178,8 +178,9 @@ convert_farfield:
   input:  ${VIKING_HOME}/raw/FarField.dat
   # Output npz path.
   output: ${VIKING_HOME}/run/wavelet/farfield/farfield_wavelet.npz
-  # Sample interval of the source ASCII (4 ms for Viking's FarField.dat).
-  dt_s:   0.004
+  # Sample interval of the source ASCII. Viking's FarField.dat is at 1 ms, not at
+  # the 4 ms of the seismic data: FarField.jpg puts its main peak at 0.04 s.
+  dt_s:   0.001
   # Optional post-processing — uncomment to use:
   # zero_initial_samples: 5        # zero the first N samples
   # taper_start_s:        1.5      # cosine taper start (s)

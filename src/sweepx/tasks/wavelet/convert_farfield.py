@@ -36,7 +36,7 @@ def convert_farfield(
     input_path: str | Path,
     output_path: str | Path,
     *,
-    dt_s: float = 0.004,
+    dt_s: float = 0.001,
     zero_initial_samples: int = 0,
     taper_start_s: float | None = None,
     taper_end_s: float | None = None,
@@ -51,7 +51,8 @@ def convert_farfield(
     output_path
         Destination npz path. Parent directories are created if missing.
     dt_s
-        Sample interval in seconds. Viking FarField.dat default is 4 ms.
+        Sample interval in seconds. The default, 1 ms, is that of
+        Viking's FarField.dat.
     zero_initial_samples
         Force the first N samples to zero (sometimes useful when the
         manufacturer adds a small lead-in delay).

@@ -1896,8 +1896,8 @@ def _add_convert_farfield_parser(subparsers):
                     help="ASCII file, one sample per line.")
     cf.add_argument("--out", default=None, dest="output",
                     help="Output wavelet npz path.")
-    cf.add_argument("--dt-s", type=float, default=0.004,
-                    help="Sample interval in seconds (default: 0.004 = Viking).")
+    cf.add_argument("--dt-s", type=float, default=0.001,
+                    help="Sample interval in seconds (default: 0.001 = Viking FarField.dat).")
     cf.add_argument("--zero-initial-samples", type=int, default=0)
     cf.add_argument("--taper-start-s", type=float, default=None)
     cf.add_argument("--taper-end-s", type=float, default=None)

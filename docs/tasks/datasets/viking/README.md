@@ -90,7 +90,7 @@ get seismic.segy                   # pre-stack SEG-Y, 750 MB
 curl -fL -O "$HF/derived/viking_initial_vp_12.5m.npy"   # FWI starting model (Step 3), 5.8 MB
 
 # Optional material of the original release.
-get FarField.dat             # far-field source signature (ASCII, dt = 4 ms)
+get FarField.dat             # far-field source signature (ASCII, dt = 1 ms)
 get FarField.jpg             # plot of the far-field signature
 get mobil_wellogs.tar        # well logs (LIS)
 get README.txt
