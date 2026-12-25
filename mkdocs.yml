@@ -86,58 +86,56 @@ extra:
   # each release. Images are WebP in docs/figures/landing/new/, made by the
   # scripts in tools/landing_hero/.
   spotlight:
-    - release: v0.3.7
-      topic: Symbolic PDEs
-      title: Write the equation, get the solver
+    - release: sweep 0.3.8
+      topic: Data sets
+      title: Open data sets in one line
       text: >-
-        <code>sweep.symbolic</code> turns a PDE written in symbols — fields,
-        models, derivatives of any order, damping and coupling terms, first- or
-        second-order systems — into an eager equation for
-        <code>PropTorch</code>: sources, receivers, wavefield storage,
-        <code>torch.compile</code>, and gradients from autograd with no adjoint
-        code. Seventeen notebooks take it from acoustics to radar, shallow
-        water and MHD.
-      image: figures/landing/new/symbolic_pde.webp
-      image_narrow: figures/landing/new/symbolic_pde_narrow.webp
-      alt: Code that writes the acoustic wave equation with sweep.symbolic, builds it, runs PropTorch and calls loss.backward()
-      caption: the PDE in symbols · PropTorch · loss.backward()
+        <code>datasets.load("romanche", shots=[0, 1800])</code> returns two
+        gathers of a 223 km marine line and downloads 25 MB of its 45 GB.
+        Fourteen public data sets load this way: benchmark models from Marmousi
+        to BP 2007 TTI, marine and land field records, and a global
+        anisotropic model. Each has a header that says how the data were
+        processed and what the wavelet holds.
+      image: figures/landing/new/datasets.webp
+      image_narrow: figures/landing/new/datasets_narrow.webp
+      alt: Six open data sets -- the Marmousi2, SEG/EAGE Salt and Overthrust velocity models, a marine shot gather of the Romanche line, a land shot gather of the Sudbury line, and a section of the global SubRidge model
+      caption: public data, each set under its own license · citations on the data sets' pages
       wide: true
       links:
-        - label: Notebooks
-          url: solver/examples/symbolic/
-        - label: Guide
-          url: solver/user-guide/symbolic/
-    - release: v0.3.7
-      topic: Symbolic PDEs
-      title: Beyond seismic
+        - label: All data sets
+          url: solver/user-guide/datasets/
+        - label: Licenses and citations
+          url: solver/user-guide/datasets/#licensing
+    - release: sweep 0.3.8
+      topic: SPECFEM2D input
+      title: Run your SPECFEM2D case as it is
       text: >-
-        The same few lines write equations that are not seismic: a radar pulse
-        (Maxwell, TM mode), a tsunami climbing a shelf (linear shallow water),
-        linear MHD and a flexural plate with fourth derivatives, each with its
-        gradients.
-      image: figures/landing/new/symbolic_physics.webp
-      alt: Four wavefields from sweep.symbolic -- a radar pulse in layered soil around a buried object, a tsunami crest reaching a continental shelf, an MHD wave across vertical field lines, and a vibrating plate drawn as a 3-D surface
-      caption: four PDEs, four fields, one sweep.symbolic
+        <code>read_specfem2d</code> reads a case directory: mesh, materials,
+        sources, stations. The run is SPECFEM2D's to round-off, and autograd
+        gives its gradients.
+      image: figures/landing/new/specfem.webp
+      alt: A SPECFEM2D mesh with topography, a fluid layer and a solid block, above four seismograms in which sweep and SPECFEM2D coincide
+      caption: vertical displacement · float64, no absorbing layer · largest difference 1e-14 of the peak
       links:
-        - label: Maxwell
-          url: solver/notebooks/symbolic/94_symbolic_maxwell_tm/
-        - label: Shallow water
-          url: solver/notebooks/symbolic/95_symbolic_shallow_water/
-    - release: v0.3.7
-      topic: Apple silicon
-      title: Runs on your Mac
-      text: >-
-        sweep runs on the Apple GPU (MPS) through the eager backend, with
-        <code>torch.compile</code>: the same record and gradient as the CPU to
-        float32 round-off, 70 times faster than the uncompiled CPU step.
-      image: figures/landing/new/apple_silicon.webp
-      alt: Bar chart of forward-plus-gradient times on an M3 Max -- Apple GPU compiled 0.10 s, Apple GPU eager 0.48 s, CPU compiled 0.65 s, CPU eager 7.21 s
-      caption: Acoustic, 200 x 300, 600 steps · M3 Max · torch 2.15, sweep 0.3.7
-      links:
-        - label: Install on a Mac
-          url: solver/getting-started/installation/#macos-apple-silicon
         - label: Notebook
-          url: solver/notebooks/symbolic/103_symbolic_devices/
+          url: solver/notebooks/sem/64_sem_specfem2d_input/
+        - label: Guide
+          url: solver/user-guide/sem/#specfem2d-input
+    - release: sweep 0.3.8
+      topic: Spectral elements
+      title: Coarser elements where the rock is faster
+      text: >-
+        <code>suggest_grading</code> makes the elements taller and wider with
+        the wave speed. Here a 2-D mesh keeps 38 % of its elements, and the
+        records change by 0.1 %.
+      image: figures/landing/new/doubling.webp
+      alt: Two spectral-element meshes over the same model, a uniform one with 8800 elements and one with 3344 whose elements double in width twice with depth
+      caption: the same model on a uniform mesh and a doubled one
+      links:
+        - label: Notebook
+          url: solver/notebooks/sem/63_sem_doubling_layers/
+        - label: Guide
+          url: solver/user-guide/sem/#doubling-layers
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/DeepWave-KAUST
