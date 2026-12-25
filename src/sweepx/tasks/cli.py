@@ -1132,6 +1132,7 @@ def _cmd_estimate_wavelet(args) -> int:
         observed_delay_s=(float(args.observed_delay_s) if args.observed_delay_s is not None else None),
         direct_rel_t_min_s=(float(args.direct_rel_t_min_s) if args.direct_rel_t_min_s is not None else None),
         direct_rel_t_max_s=(float(args.direct_rel_t_max_s) if args.direct_rel_t_max_s is not None else None),
+        direct_window_support=bool(args.direct_window_support),
         direct_water_velocity_m_s=(float(args.direct_water_velocity_m_s) if args.direct_water_velocity_m_s is not None else None),
         backend=str(args.backend),
         mode=str(args.mode),
@@ -1843,6 +1844,10 @@ def _add_estimate_wavelet_parser(subparsers):
     ew.add_argument("--direct-rel-t-max-s", type=float, default=None,
                     help="Direct-window mask: upper bound (seconds, relative to predicted "
                          "direct arrival). See --direct-rel-t-min-s.")
+    ew.add_argument("--direct-window-support", action=argparse.BooleanOptionalAction, default=True,
+                    help="With a direct window, hold the wavelet at zero outside [observed "
+                         "delay + min, observed delay + max]; the windowed loss does not "
+                         "constrain it there. No effect without a window (default: on).")
     ew.add_argument("--direct-water-velocity-m-s", type=float, default=None,
                     help="Velocity used to predict direct arrivals for the mask. Default: "
                          "fall back to --velocity-m-s.")
