@@ -593,3 +593,46 @@ def test_direct_window_support_cli_flag(monkeypatch, tmp_path, flag, expected):
     monkeypatch.setattr(wavelet, "run_wavelet_inversion", lambda cfg: seen.append(cfg) or tmp_path)
     assert main(["estimate-wavelet", "--plan", "p.npz", "--out-dir", str(tmp_path), *flag]) == 0
     assert seen[0].direct_window_support is expected
+
+
+@pytest.mark.parametrize("fields, delay_s, expected_peak", [
+    (dict(event_time_s=0.0, rel_t_min_s=-0.05), 0.05, 35),    # analyze-wavelet output
+    (dict(event_time_s=0.02, rel_t_min_s=-0.05), 0.07, 35),   # the same with --prepad-s
+    (dict(source_delay_s=0.05), 0.05, 10),                    # estimate-wavelet output, same shift
+    (dict(source_delay_s=0.01), 0.0, 5),                      # estimate-wavelet output, no shift now
+    (dict(time_relative_s=np.arange(-25, 40) * DT_S), 0.05, 35),
+    (dict(), 0.05, 10),                                       # arrival time unknown: left alone
+])
+def test_initial_wavelet_moves_with_observed_delay(tmp_path, fields, delay_s, expected_peak):
+    """The arrival recorded in the file ends up at the shift applied to the data."""
+    from sweepx.tasks.wavelet.sweep_torch import _load_initial_wavelet_to_grid
+
+    wavelet = np.zeros(40, dtype=np.float32)
+    wavelet[10] = 1.0
+    path = tmp_path / "initial.npz"
+    np.savez(path, wavelet=wavelet, time_s=np.arange(40) * DT_S, **fields)
+    out = _load_initial_wavelet_to_grid(path, DT_S, 128, observed_delay_s=delay_s)
+    assert out.shape == (128,) and out.sum() == 1.0
+    assert int(out.argmax()) == expected_peak
+    # On a finer propagator grid the arrival keeps its time.
+    fine = _load_initial_wavelet_to_grid(path, DT_S / 2, 256, observed_delay_s=delay_s)
+    assert int(fine.argmax()) == 2 * expected_peak
+
+
+@pytest.mark.parametrize("mode", ["siren", "discrete"])
+def test_data_shift_does_not_change_the_starting_fit(tmp_path, monkeypatch, mode):
+    """Shifting the data only moves the time frame, so an initial wavelet from
+    analyze-wavelet must fit the traces equally well with and without it."""
+    t = np.arange(50) * DT_S
+    initial = tmp_path / "initial.npz"
+    np.savez(initial, wavelet=(1.0 - 2.0 * (np.pi * 8.0 * t) ** 2) * np.exp(-((np.pi * 8.0 * t) ** 2)),
+             time_s=t, rel_t_min_s=-0.05, prepad_s=0.0, event_time_s=0.0)
+    first = {}
+    for name, delay in (("shifted", None), ("raw", 0.0)):       # None: 0.05 s, from rel_t_min_s
+        _run_with_delay_solver(
+            tmp_path, monkeypatch, name, mode=mode, loss_type="trace_cosine", initial_wavelet_path=initial,
+            prefit_steps=100, observed_delay_s=delay, direct_rel_t_min_s=0.0, direct_rel_t_max_s=0.1)
+        with np.load(tmp_path / name / "out" / "estimated_wavelet.npz") as nz:
+            assert float(nz["source_delay_s"]) == pytest.approx(0.05 if delay is None else 0.0)
+            first[name] = float(nz["losses"][0])
+    assert first["shifted"] == pytest.approx(first["raw"], rel=0.05)

@@ -1278,10 +1278,31 @@ def _normalize_wiggle_traces(traces: np.ndarray, eps: float = 1.0e-8) -> np.ndar
     return values / np.maximum(scale, eps)
 
 
+def _initial_wavelet_event_time_s(path: str | Path) -> float | None:
+    """Time of the direct arrival (``rel_t = 0``) on a wavelet file's own axis.
+
+    Returns ``event_time_s`` for ``analyze-wavelet`` output and
+    ``source_delay_s`` for ``estimate-wavelet`` output. Files that only store the
+    relative window start at the arrival plus their ``prepad_s``. Returns
+    ``None`` when the file does not say where the arrival is.
+    """
+
+    if Path(path).suffix != ".npz":
+        return None
+    with np.load(path) as data:
+        for key in ("event_time_s", "source_delay_s"):
+            if key in data.files:
+                return float(np.asarray(data[key]).item())
+        if "rel_t_min_s" in data.files or "time_relative_s" in data.files:
+            return float(np.asarray(data["prepad_s"]).item()) if "prepad_s" in data.files else 0.0
+    return None
+
+
 def _load_initial_wavelet_to_grid(
     path: str | Path,
     dt_s: float,
     nt: int,
+    observed_delay_s: float = 0.0,
 ) -> np.ndarray:
     """Load a wavelet npz / npy and resample-pad it onto a (dt_s, nt) grid.
 
@@ -1291,6 +1312,10 @@ def _load_initial_wavelet_to_grid(
     linear interpolation; otherwise it is assumed to share ``dt_s`` already.
     Excess samples are truncated; a shorter source wavelet is zero-padded to
     fill the trailing samples.
+
+    The observed traces are right-shifted by ``observed_delay_s``, so the direct
+    arrival recorded in the file is moved to that time. A file that does not
+    record its arrival time is taken to be in the shifted frame already.
     """
 
     src_path = Path(path)
@@ -1313,6 +1338,14 @@ def _load_initial_wavelet_to_grid(
         old_t = np.arange(wavelet.size, dtype=np.float64) * src_dt
         new_t = np.arange(int(nt), dtype=np.float64) * float(dt_s)
         wavelet = np.interp(new_t, old_t, wavelet, left=0.0, right=0.0)
+
+    event_time_s = _initial_wavelet_event_time_s(src_path)
+    if event_time_s is not None:
+        shift = int(round((float(observed_delay_s) - event_time_s) / float(dt_s)))
+        if shift > 0:
+            wavelet = np.concatenate([np.zeros(shift, dtype=np.float64), wavelet])
+        elif shift < 0:
+            wavelet = wavelet[-shift:]
 
     out = np.zeros(int(nt), dtype=np.float32)
     n_copy = min(wavelet.size, int(nt))
@@ -1422,6 +1455,7 @@ def run_wavelet_inversion(config: WaveletInversionConfig) -> Path:
     if config.initial_wavelet_path is not None:
         target_initial_wavelet_np = _load_initial_wavelet_to_grid(
             config.initial_wavelet_path, data.simulation_dt_s, data.simulation_nt,
+            observed_delay_s=data.observed_delay_s,
         )
         target_tensor = torch.as_tensor(
             target_initial_wavelet_np, dtype=torch.float32, device=device

@@ -371,6 +371,8 @@ def analyze_direct_wavelet_batch(config: AnalyzeWaveletConfig) -> Path:
                     time_s=time_s.astype(np.float32),
                     wavelet_relative=result.wavelet.astype(np.float32),
                     time_relative_s=result.rel_t_s.astype(np.float32),
+                    event_time_s=np.asarray(
+                        causal_event_time_s(result.rel_t_s, prepad_s=float(config.prepad_s)), dtype=np.float32),
                     amplitudes=result.amplitudes.astype(np.float32),
                     travel_times_s=travel_times.astype(np.float32),
                     offsets_2d_m=offset_2d.astype(np.float32),
