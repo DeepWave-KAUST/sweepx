@@ -501,3 +501,138 @@ def test_prepare_wavelet_inversion_data_direct_window_mask_disabled_by_default(t
     data = prepare_wavelet_inversion_data(cfg)
     assert data.direct_window_mask is None
     assert data.geometry_summary["direct_window_active"] is False
+
+
+def test_direct_window_wavelet_support_shape():
+    """1 inside the window, 0 outside; the early ramp lies before the window and
+    the late one ends at its end."""
+    from sweepx.tasks.wavelet.sweep_torch import direct_window_wavelet_support
+
+    dt = 0.001
+    support = direct_window_wavelet_support(1001, dt, 0.2, -0.05, 0.35)  # window [0.15, 0.55]
+    t = np.arange(1001) * dt
+    assert support.dtype == np.float32
+    np.testing.assert_array_equal(support[t > 0.5505], 0.0)
+    np.testing.assert_array_equal(support[t < 0.1095], 0.0)
+    np.testing.assert_allclose(support[(t > 0.1495) & (t < 0.5095)], 1.0, atol=1e-6)
+    assert np.all(np.diff(support[t > 0.3]) <= 0.0)
+    # Window starting before t = 0: the first sample keeps full weight.
+    assert direct_window_wavelet_support(1001, dt, 0.0, -0.05, 0.4)[0] == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="outside its time axis"):
+        direct_window_wavelet_support(100, dt, 0.0, 0.5, 0.8)
+
+
+class _DelaySolver:
+    """Stand-in propagator: each trace is the wavelet delayed by distance / v."""
+
+    def __init__(self, dt_s, dh_m, v):
+        self.dt_s, self.dh_m, self.v = dt_s, dh_m, v
+
+    def __call__(self, wavelet, sources, receivers, models):
+        import torch
+
+        dist = np.linalg.norm((receivers - sources[:, None, :]) * self.dh_m, axis=-1)
+        lags = np.rint(dist / self.v / self.dt_s).astype(int)
+        nt = wavelet.numel()
+        rows = [torch.nn.functional.pad(wavelet, (int(lag), 0))[:nt] for lag in lags.ravel()]
+        return torch.stack(rows).reshape(*lags.shape, nt)
+
+
+def _run_with_delay_solver(tmp_path, monkeypatch, name, **overrides):
+    from sweepx.tasks.wavelet import sweep_torch
+
+    monkeypatch.setattr(
+        sweep_torch, "build_sweep_solver",
+        lambda config, data, device: _DelaySolver(data.simulation_dt_s, config.dx_m, config.velocity_m_s),
+    )
+    monkeypatch.setattr(sweep_torch, "save_wiggle_comparison", lambda *a, **k: None)
+    (tmp_path / name).mkdir()
+    cfg = sweep_torch.WaveletInversionConfig(
+        plan_path=_build_crg_plan_with_traces(tmp_path / name),
+        output_dir=tmp_path / name / "out",
+        shot_start=1, shot_stop=2,
+        tmax_s=float(SAMPLES_PER_TRACE * DT_S),
+        velocity_m_s=1500.0, dx_m=25.0, dz_m=25.0,
+        x_padding_m=200.0, z_padding_m=50.0, model_depth_m=400.0,
+        nearest_receivers=4, backend="eager", epochs=3, **overrides,
+    )
+    with np.load(sweep_torch.run_wavelet_inversion(cfg)) as nz:
+        return nz["time_s"], nz["wavelet"], nz["raw_estimated_wavelet"]
+
+
+@pytest.mark.parametrize("mode", ["siren", "discrete"])
+def test_direct_window_holds_wavelet_at_zero_outside(tmp_path, monkeypatch, mode):
+    """The loss window does not constrain the wavelet after it, so the inversion
+    must keep it at zero there; ``direct_window_support=False`` leaves it free."""
+    nt_s = SAMPLES_PER_TRACE * DT_S
+    window = dict(mode=mode, initial_frequency_hz=4.0 / nt_s, observed_delay_s=0.1 * nt_s,
+                  direct_rel_t_min_s=-0.05 * nt_s, direct_rel_t_max_s=0.4 * nt_s)
+    t, on, raw = _run_with_delay_solver(tmp_path, monkeypatch, "on", **window)
+    late = t > 0.5 * nt_s + 0.5 * DT_S
+    assert late.any() and np.abs(on[~late]).max() > 0.0
+    np.testing.assert_array_equal(on[late], 0.0)
+    np.testing.assert_array_equal(raw, on)          # zero during the inversion, not cut afterwards
+    _, off, _ = _run_with_delay_solver(
+        tmp_path, monkeypatch, "off", direct_window_support=False, **window)
+    assert np.abs(off[late]).max() > 0.0
+
+
+def test_direct_window_support_has_no_effect_without_window(tmp_path, monkeypatch):
+    _, on, _ = _run_with_delay_solver(tmp_path, monkeypatch, "on", mode="siren")
+    _, off, _ = _run_with_delay_solver(
+        tmp_path, monkeypatch, "off", mode="siren", direct_window_support=False)
+    np.testing.assert_array_equal(on, off)
+
+
+@pytest.mark.parametrize("flag, expected", [([], True), (["--no-direct-window-support"], False)])
+def test_direct_window_support_cli_flag(monkeypatch, tmp_path, flag, expected):
+    import sweepx.tasks.wavelet as wavelet
+    from sweepx.tasks.cli import main
+
+    seen = []
+    monkeypatch.setattr(wavelet, "run_wavelet_inversion", lambda cfg: seen.append(cfg) or tmp_path)
+    assert main(["estimate-wavelet", "--plan", "p.npz", "--out-dir", str(tmp_path), *flag]) == 0
+    assert seen[0].direct_window_support is expected
+
+
+@pytest.mark.parametrize("fields, delay_s, expected_peak", [
+    (dict(event_time_s=0.0, rel_t_min_s=-0.05), 0.05, 35),    # analyze-wavelet output
+    (dict(event_time_s=0.02, rel_t_min_s=-0.05), 0.07, 35),   # the same with --prepad-s
+    (dict(source_delay_s=0.05), 0.05, 10),                    # estimate-wavelet output, same shift
+    (dict(source_delay_s=0.01), 0.0, 5),                      # estimate-wavelet output, no shift now
+    (dict(time_relative_s=np.arange(-25, 40) * DT_S), 0.05, 35),
+    (dict(), 0.05, 10),                                       # arrival time unknown: left alone
+])
+def test_initial_wavelet_moves_with_observed_delay(tmp_path, fields, delay_s, expected_peak):
+    """The arrival recorded in the file ends up at the shift applied to the data."""
+    from sweepx.tasks.wavelet.sweep_torch import _load_initial_wavelet_to_grid
+
+    wavelet = np.zeros(40, dtype=np.float32)
+    wavelet[10] = 1.0
+    path = tmp_path / "initial.npz"
+    np.savez(path, wavelet=wavelet, time_s=np.arange(40) * DT_S, **fields)
+    out = _load_initial_wavelet_to_grid(path, DT_S, 128, observed_delay_s=delay_s)
+    assert out.shape == (128,) and out.sum() == 1.0
+    assert int(out.argmax()) == expected_peak
+    # On a finer propagator grid the arrival keeps its time.
+    fine = _load_initial_wavelet_to_grid(path, DT_S / 2, 256, observed_delay_s=delay_s)
+    assert int(fine.argmax()) == 2 * expected_peak
+
+
+@pytest.mark.parametrize("mode", ["siren", "discrete"])
+def test_data_shift_does_not_change_the_starting_fit(tmp_path, monkeypatch, mode):
+    """Shifting the data only moves the time frame, so an initial wavelet from
+    analyze-wavelet must fit the traces equally well with and without it."""
+    t = np.arange(50) * DT_S
+    initial = tmp_path / "initial.npz"
+    np.savez(initial, wavelet=(1.0 - 2.0 * (np.pi * 8.0 * t) ** 2) * np.exp(-((np.pi * 8.0 * t) ** 2)),
+             time_s=t, rel_t_min_s=-0.05, prepad_s=0.0, event_time_s=0.0)
+    first = {}
+    for name, delay in (("shifted", None), ("raw", 0.0)):       # None: 0.05 s, from rel_t_min_s
+        _run_with_delay_solver(
+            tmp_path, monkeypatch, name, mode=mode, loss_type="trace_cosine", initial_wavelet_path=initial,
+            prefit_steps=100, observed_delay_s=delay, direct_rel_t_min_s=0.0, direct_rel_t_max_s=0.1)
+        with np.load(tmp_path / name / "out" / "estimated_wavelet.npz") as nz:
+            assert float(nz["source_delay_s"]) == pytest.approx(0.05 if delay is None else 0.0)
+            first[name] = float(nz["losses"][0])
+    assert first["shifted"] == pytest.approx(first["raw"], rel=0.05)

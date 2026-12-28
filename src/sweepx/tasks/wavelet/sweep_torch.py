@@ -84,6 +84,11 @@ class WaveletInversionConfig:
     # Velocity used to predict direct arrivals when building the mask.
     # None ⇒ fall back to ``velocity_m_s`` (the propagator's background v).
     direct_water_velocity_m_s: float | None = None
+    # With a direct window, keep the wavelet zero outside
+    # ``[observed_delay + min, observed_delay + max]`` during the inversion (see
+    # :func:`direct_window_wavelet_support`). The masked loss does not see the
+    # wavelet there, so without this SIREN is free to draw a tail after the window.
+    direct_window_support: bool = True
     backend: str = "cuda"
     geophyai_root: Path | None = None
     mode: str = "discrete"
@@ -201,6 +206,44 @@ def apply_wavelet_postprocessing(
     if nzero:
         values[:nzero] = 0.0
     return values
+
+
+def direct_window_wavelet_support(
+    nt: int,
+    dt_s: float,
+    observed_delay_s: float,
+    rel_t_min_s: float,
+    rel_t_max_s: float,
+    taper_fraction: float = 0.1,
+) -> np.ndarray:
+    """Return the 0..1 weight that confines a wavelet to the direct-arrival window.
+
+    A wavelet sample at time ``t`` reaches a receiver no earlier than
+    ``t + distance / v``, so samples later than ``observed_delay_s + rel_t_max_s``
+    never enter the loss window: the data cannot determine them (at most they leak
+    in through the full-trace mean that ``trace_cosine`` removes). Samples
+    before ``observed_delay_s + rel_t_min_s`` arrive ahead of the window and are
+    barely determined either. Both are set to zero.
+
+    The cosine ramps are ``taper_fraction`` of the window long. The late one ends
+    at the window end, where few samples constrain the wavelet; the early one lies
+    before the window, so the onset is left untouched.
+    """
+
+    lo = float(observed_delay_s) + float(rel_t_min_s)
+    hi = float(observed_delay_s) + float(rel_t_max_s)
+    ramp = max(float(taper_fraction) * (hi - lo), float(dt_s))
+    t = np.arange(int(nt), dtype=np.float64) * float(dt_s)
+    rise = np.clip((t - (lo - ramp)) / ramp, 0.0, 1.0)
+    fall = np.clip((hi - t) / ramp, 0.0, 1.0)
+    support = 0.25 * (1.0 - np.cos(np.pi * rise)) * (1.0 - np.cos(np.pi * fall))
+    if not np.any(support > 0.0):
+        raise ValueError(
+            f"the direct window puts the wavelet in [{lo:g}, {hi:g}] s, outside its time "
+            f"axis [0, {(int(nt) - 1) * float(dt_s):g}] s. Check observed_delay_s and "
+            "direct_rel_t_min/max_s."
+        )
+    return support.astype(np.float32)
 
 
 def _load_npz(path: str | Path) -> dict[str, np.ndarray]:
@@ -1235,10 +1278,31 @@ def _normalize_wiggle_traces(traces: np.ndarray, eps: float = 1.0e-8) -> np.ndar
     return values / np.maximum(scale, eps)
 
 
+def _initial_wavelet_event_time_s(path: str | Path) -> float | None:
+    """Time of the direct arrival (``rel_t = 0``) on a wavelet file's own axis.
+
+    Returns ``event_time_s`` for ``analyze-wavelet`` output and
+    ``source_delay_s`` for ``estimate-wavelet`` output. Files that only store the
+    relative window start at the arrival plus their ``prepad_s``. Returns
+    ``None`` when the file does not say where the arrival is.
+    """
+
+    if Path(path).suffix != ".npz":
+        return None
+    with np.load(path) as data:
+        for key in ("event_time_s", "source_delay_s"):
+            if key in data.files:
+                return float(np.asarray(data[key]).item())
+        if "rel_t_min_s" in data.files or "time_relative_s" in data.files:
+            return float(np.asarray(data["prepad_s"]).item()) if "prepad_s" in data.files else 0.0
+    return None
+
+
 def _load_initial_wavelet_to_grid(
     path: str | Path,
     dt_s: float,
     nt: int,
+    observed_delay_s: float = 0.0,
 ) -> np.ndarray:
     """Load a wavelet npz / npy and resample-pad it onto a (dt_s, nt) grid.
 
@@ -1248,6 +1312,10 @@ def _load_initial_wavelet_to_grid(
     linear interpolation; otherwise it is assumed to share ``dt_s`` already.
     Excess samples are truncated; a shorter source wavelet is zero-padded to
     fill the trailing samples.
+
+    The observed traces are right-shifted by ``observed_delay_s``, so the direct
+    arrival recorded in the file is moved to that time. A file that does not
+    record its arrival time is taken to be in the shifted frame already.
     """
 
     src_path = Path(path)
@@ -1270,6 +1338,14 @@ def _load_initial_wavelet_to_grid(
         old_t = np.arange(wavelet.size, dtype=np.float64) * src_dt
         new_t = np.arange(int(nt), dtype=np.float64) * float(dt_s)
         wavelet = np.interp(new_t, old_t, wavelet, left=0.0, right=0.0)
+
+    event_time_s = _initial_wavelet_event_time_s(src_path)
+    if event_time_s is not None:
+        shift = int(round((float(observed_delay_s) - event_time_s) / float(dt_s)))
+        if shift > 0:
+            wavelet = np.concatenate([np.zeros(shift, dtype=np.float64), wavelet])
+        elif shift < 0:
+            wavelet = wavelet[-shift:]
 
     out = np.zeros(int(nt), dtype=np.float32)
     n_copy = min(wavelet.size, int(nt))
@@ -1309,6 +1385,21 @@ def run_wavelet_inversion(config: WaveletInversionConfig) -> Path:
         )
     else:
         loss_mask = None
+    wavelet_support = None
+    if data.direct_window_mask is not None and config.direct_window_support:
+        wavelet_support = torch.as_tensor(
+            direct_window_wavelet_support(
+                data.simulation_nt, data.simulation_dt_s, data.observed_delay_s,
+                config.direct_rel_t_min_s, config.direct_rel_t_max_s,
+            ),
+            dtype=torch.float32, device=device,
+        )
+        print(
+            "[estimate-wavelet] wavelet held at zero outside "
+            f"[{data.observed_delay_s + config.direct_rel_t_min_s:g}, "
+            f"{data.observed_delay_s + config.direct_rel_t_max_s:g}] s (direct window)",
+            flush=True,
+        )
 
     # Wavelet lives on the simulation timeline (so the propagator can use a
     # finer dt than the plan); obs lives on the plan timeline. They're kept
@@ -1323,7 +1414,7 @@ def run_wavelet_inversion(config: WaveletInversionConfig) -> Path:
         wavelet_param = torch.nn.Parameter(torch.as_tensor(initial_wavelet_np, dtype=torch.float32, device=device))
         parameters = [wavelet_param]
 
-        def current_wavelet():
+        def raw_wavelet():
             return wavelet_param
 
     elif config.mode == "siren":
@@ -1345,11 +1436,15 @@ def run_wavelet_inversion(config: WaveletInversionConfig) -> Path:
         ).to(device)
         parameters = list(siren.parameters())
 
-        def current_wavelet():
+        def raw_wavelet():
             return siren()
 
     else:
         raise ValueError("mode must be 'discrete' or 'siren'")
+
+    def current_wavelet():
+        wavelet = raw_wavelet()
+        return wavelet if wavelet_support is None else wavelet * wavelet_support
 
     if config.mode == "siren":
         initial_wavelet_np = current_wavelet().detach().cpu().numpy().astype(np.float32)
@@ -1360,6 +1455,7 @@ def run_wavelet_inversion(config: WaveletInversionConfig) -> Path:
     if config.initial_wavelet_path is not None:
         target_initial_wavelet_np = _load_initial_wavelet_to_grid(
             config.initial_wavelet_path, data.simulation_dt_s, data.simulation_nt,
+            observed_delay_s=data.observed_delay_s,
         )
         target_tensor = torch.as_tensor(
             target_initial_wavelet_np, dtype=torch.float32, device=device
