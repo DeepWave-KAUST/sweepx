@@ -1444,7 +1444,8 @@ def _add_build_index_parser(subparsers):
     bi.add_argument("--receiver-depth-m", type=float, default=None,
                     help="Constant receiver-depth override (m).")
     bi.add_argument("--coord-scalar", type=float, default=None,
-                    help="Override SEG-Y coord scalar.")
+                    help="Override SEG-Y coord scalar: positive = multiplier, "
+                         "negative = divisor (-100 and 0.01 are the same).")
     bi.add_argument("--byte-map", action="append", default=None, metavar="KEY=BYTE",
                     help="Override standard SEG-Y trace-header bytes. Repeatable.")
     bi.add_argument("--no-qc-png", action="store_true",

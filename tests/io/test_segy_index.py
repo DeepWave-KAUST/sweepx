@@ -131,6 +131,31 @@ def test_build_index_rejects_mismatched_files(tmp_path):
         build_segy_index([p1, p2], num_workers=1)
 
 
+def test_coord_scalar_override_reads_like_the_header(tmp_path):
+    """An override means what the same number in the header means."""
+    def build(name, scalar, override):
+        p = _write_fixture(tmp_path, nshots=2, nrec=3, nt=16, fname=name)
+        trace = SEGY_TRACE_HEADER_SIZE + 16 * 4
+        with open(p, "r+b") as f:
+            for i in range(6):
+                f.seek(SEGY_TEXT_HEADER_SIZE + SEGY_BIN_HEADER_SIZE + i * trace
+                       + SEGY_REV1_BYTES["coord_scalar"])
+                f.write(struct.pack(">h", scalar))
+        return build_segy_index([p], num_workers=1, coord_scalar_override=override)
+
+    raw = build("raw.segy", 1, None)
+    assert raw.sx_m.any() and raw.rx_m.any()
+    for scalar, factor in ((-100, 0.01), (10, 10.0), (0, 1.0)):
+        header = build("header.segy", scalar, None)
+        override = build("override.segy", 1, scalar)
+        for name in ("sx_m", "sy_m", "rx_m", "ry_m", "sz_m", "rz_m"):
+            np.testing.assert_array_equal(getattr(override, name), getattr(header, name))
+        np.testing.assert_allclose(override.sx_m, raw.sx_m * factor)
+        np.testing.assert_allclose(override.rx_m, raw.rx_m * factor)
+    # a fraction is still a multiplier
+    np.testing.assert_allclose(build("frac.segy", 1, 0.01).sx_m, raw.sx_m * 0.01)
+
+
 def test_index_depth_overrides(tmp_path):
     p = _write_fixture(tmp_path, nshots=2, nrec=3, nt=16)
     idx = build_segy_index(
