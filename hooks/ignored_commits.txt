@@ -1,0 +1,6 @@
+# Commits that touched many pages without changing what they say. The dates
+# shown on the site skip them. One hash per line, of sweep or of sweepx.
+d896bc09  # sweep: 'view on GitHub' links of the notebooks
+a36fa5c4  # sweep: notebooks into one folder per examples section
+125bbe52  # sweep: one format for the notebooks' references
+905c9b2f  # sweep: notebooks into docs/
