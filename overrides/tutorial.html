@@ -1,0 +1,103 @@
+{#- ─────────────────────────────────────────────────────────────────
+    overrides/tutorial.html
+    One tutorial page (docs/tutorials/<slug>/index.md, `template: tutorial.html`).
+    The header, the hero figure, the meta chips and the "Next" card come from
+    the page's front matter, so the markdown holds only the body:
+
+      title, tutorial (number), part, summary   heading, kicker and lede
+      hero, hero_alt, hero_caption              figure under the heading
+      hero_wide                                 true for a figure wider than the series' 4 inches
+      share                                     link-preview image (og:image), falls back to hero
+      runs, tested                              "CPU, about 10 s" / versions the code ran on
+      script                                    the runnable script next to the page
+      zh                                        the Chinese version of the same tutorial
+      next                                      teaser shown while the next tutorial is not out
+
+    When the next page in the nav is a tutorial, the card links it and shows
+    its summary; otherwise it shows `next` with "coming soon".
+    ───────────────────────────────────────────────────────────────── -#}
+{% extends "main.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {%- set m = page.meta -%}
+  {%- set og_title = m.title ~ " · sweepx tutorial " ~ m.tutorial -%}
+  {%- set og_desc = m.summary -%}
+  {%- set og_img = m.share or m.hero -%}
+  {% include "partials/tut-og.html" %}
+{% endblock %}
+
+{% block content %}
+  {%- set m = page.meta -%}
+  {% include "partials/tags.html" %}
+  {% include "partials/actions.html" %}
+
+  <header class="tut-head">
+    <p class="tut-kicker">Tutorial {{ m.tutorial }}<span aria-hidden="true"> · </span>{{ m.part }}</p>
+    <h1>{{ m.title }}</h1>
+    <p class="tut-lede">{{ m.summary }}</p>
+    <ul class="tut-meta">
+      {%- if m.runs %}
+      <li title="Hardware and run time">{% include ".icons/material/timer-outline.svg" %}{{ m.runs }}</li>
+      {%- endif %}
+      {%- if m.tested %}
+      <li title="The code on this page ran on these releases">{% include ".icons/material/check-circle-outline.svg" %}{{ m.tested }}</li>
+      {%- endif %}
+      {%- if m.script %}
+      <li><a href="{{ m.script }}" download>{% include ".icons/material/download.svg" %}{{ m.script }}</a></li>
+      {%- endif %}
+      {%- if m.zh %}
+      <li><a href="{{ m.zh }}" lang="zh" hreflang="zh">{% include ".icons/material/translate.svg" %}中文版</a></li>
+      {%- endif %}
+    </ul>
+  </header>
+
+  {%- if m.hero %}
+  <figure class="tut-fig tut-fig--hero{% if m.hero_wide %} tut-fig--wide{% endif %}">
+    <a href="{{ m.hero }}" title="Open the full-size figure"><img src="{{ m.hero }}" alt="{{ m.hero_alt or m.hero_caption }}"></a>
+    {%- if m.hero_caption %}
+    <figcaption>{{ m.hero_caption }}</figcaption>
+    {%- endif %}
+  </figure>
+  {%- endif %}
+
+  {{ page.content }}
+
+  {%- set prev = page.previous_page -%}
+  {%- set nxt = page.next_page -%}
+  <nav class="tut-next" aria-label="Previous and next tutorial">
+    {%- if prev and prev.meta.tutorial %}
+    <a class="tut-next__card tut-next__card--prev" href="{{ prev.url | url }}">
+      <span class="tut-next__label">← Tutorial {{ prev.meta.tutorial }}</span>
+      <span class="tut-next__title">{{ prev.meta.title }}</span>
+    </a>
+    {%- elif prev %}
+    <a class="tut-next__card tut-next__card--prev" href="{{ prev.url | url }}">
+      <span class="tut-next__label">← {% if prev.meta.part_no %}Part {{ prev.meta.part_no }}{% else %}Back{% endif %}</span>
+      <span class="tut-next__title">{{ prev.meta.title or prev.title }}</span>
+    </a>
+    {%- endif %}
+    {%- if nxt and nxt.meta.tutorial %}
+    <a class="tut-next__card tut-next__card--next" href="{{ nxt.url | url }}">
+      <span class="tut-next__label">Next · Tutorial {{ nxt.meta.tutorial }} →</span>
+      <span class="tut-next__title">{{ nxt.meta.title }}</span>
+      <span class="tut-next__text">{{ nxt.meta.summary }}</span>
+    </a>
+    {%- elif nxt and nxt.meta.part_no %}
+    <a class="tut-next__card tut-next__card--next" href="{{ nxt.url | url }}">
+      <span class="tut-next__label">Next · Part {{ nxt.meta.part_no }} →</span>
+      <span class="tut-next__title">{{ nxt.meta.title }}</span>
+      <span class="tut-next__text">{{ nxt.meta.summary }}</span>
+    </a>
+    {%- elif m.next %}
+    <div class="tut-next__card tut-next__card--next tut-next__card--soon">
+      <span class="tut-next__label">Next · Tutorial {{ m.tutorial + 1 }} · coming soon</span>
+      <span class="tut-next__text">{{ m.next }}</span>
+    </div>
+    {%- endif %}
+  </nav>
+
+  {% include "partials/source-file.html" %}
+  {% include "partials/feedback.html" %}
+  {% include "partials/comments.html" %}
+{% endblock %}

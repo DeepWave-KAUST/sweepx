@@ -1,0 +1,19 @@
+{#- ─────────────────────────────────────────────────────────────────
+    overrides/tutorial-part.html
+    The tutorial index and the part pages (`template: tutorial-part.html`).
+    Same layout as any page; adds the link-preview tags, because a part page
+    is what the LinkedIn post for a part links to:
+
+      title, summary   og:title ("<title> · sweepx tutorials") and og:description
+      share            1200x630 preview image next to the page (share.jpg)
+    ───────────────────────────────────────────────────────────────── -#}
+{% extends "main.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {%- set m = page.meta -%}
+  {%- set og_title = (m.title ~ " · sweepx tutorials") if m.part_no else "sweepx tutorials" -%}
+  {%- set og_desc = m.summary or m.description -%}
+  {%- set og_img = m.share -%}
+  {% include "partials/tut-og.html" %}
+{% endblock %}

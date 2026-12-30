@@ -76,6 +76,12 @@ extra:
         Loss: misfit functions, from L2 to optimal transport
         NN: neural reparameterizations and priors
         Opt: FWI optimizers and preconditioners
+    # The tutorial series (docs/tutorials/): one entry per published part.
+    # A group with no published part yet would show an empty label, so add a
+    # group together with its first part.
+    Tutorials:
+      Modelling:
+        Acoustic modelling: Part 1 · one shot to a full survey
   # Spotlight tiles under the home-page hero (overrides/home.html): the few
   # newest additions worth a picture (an `image`, `math` -- LaTeX lines that
   # the page's KaTeX renders -- or a `code` block), at most three. The first
@@ -291,6 +297,31 @@ not_in_nav: |
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  # The tutorial series: one section per part, published a part at a time.
+  # Each page uses overrides/tutorial.html; URLs are /tutorials/<slug>/ with
+  # no number or part in them, so a page keeps its URL if parts are regrouped.
+  - Tutorials:
+    - tutorials/index.md
+    - Acoustic modelling:
+      - tutorials/acoustic-modelling/index.md
+      - 1 · Acoustic forward modelling: tutorials/forward-modelling/index.md
+      - 2 · Finite differences from scratch: tutorials/finite-differences/index.md
+      - 3 · What numerical dispersion looks like: tutorials/numerical-dispersion/index.md
+      - 4 · Grid points per wavelength: tutorials/points-per-wavelength/index.md
+      - 5 · Time step and stability: tutorials/time-step-stability/index.md
+      - 6 · Absorbing boundaries: tutorials/absorbing-boundaries/index.md
+      - 7 · The free surface and ghosts: tutorials/free-surface-ghosts/index.md
+      - 8 · Water-layer multiples: tutorials/water-layer-multiples/index.md
+      - 9 · A boundary for each edge: tutorials/per-edge-boundaries/index.md
+      - 10 · The Ricker wavelet: tutorials/ricker-wavelet/index.md
+      - 11 · Wavelet delay and custom wavelets: tutorials/custom-wavelets/index.md
+      - 12 · Sources and receivers off the grid: tutorials/off-grid-positions/index.md
+      - 13 · Moving acquisition: tutorials/moving-acquisition/index.md
+      - 14 · Where velocity models come from: tutorials/velocity-models/index.md
+      - 15 · Recording particle velocity: tutorials/particle-velocity/index.md
+      - 16 · Up-going and down-going waves: tutorials/wavefield-separation/index.md
+      - 17 · Density reflects too: tutorials/density-reflections/index.md
+      - 18 · Wavefield snapshots and animations: tutorials/wavefield-snapshots/index.md
   - Solver: '!import https://github.com/DeepWave-KAUST/sweep?branch=dev&docs_dir=docs/*'
   # The toolkit: one tab with a dropdown (overrides/partials/tabs-item.html,
   # groups in extra.tab_menus). Page URLs stay /tasks/, /loss/, ...
@@ -492,6 +523,9 @@ markdown_extensions:
 # hooks/asset_versions.py appends ?v=<content hash> to the local entries of
 # extra_css and extra_javascript, so a deploy that changes one reaches browsers
 # that cached the old copy.
+#
+# hooks/tutorial_cards.py writes the cards and the roadmap of docs/tutorials/
+# from the front matter of the pages in the nav.
 hooks:
   - hooks/asset_versions.py
   # Single-token inline code in tables never wraps (see extra.css, TABLES).
@@ -500,6 +534,7 @@ hooks:
   - hooks/seo.py
   # Dates of the imported pages, from the history of the repo they come from.
   - hooks/page_dates.py
+  - hooks/tutorial_cards.py
 
 # KaTeX is vendored (the npm 0.16.9 dist files, woff2 fonts only) rather than
 # left to the privacy plugin: katex.min.css loads its fonts by relative URL,
