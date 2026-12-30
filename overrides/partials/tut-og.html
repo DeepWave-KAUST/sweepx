@@ -1,0 +1,15 @@
+{#- Link-preview tags (LinkedIn, Slack, X) for the tutorial pages.
+    Set og_title, og_desc and og_img (a file next to the page) before the
+    include; LinkedIn shows og_img at 1.91:1, so a 1200x630 image fits whole. -#}
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="sweepx">
+<meta property="og:url" content="{{ page.canonical_url }}">
+<meta property="og:title" content="{{ og_title | e }}">
+<meta property="og:description" content="{{ og_desc | e }}">
+{%- if og_img %}
+<meta property="og:image" content="{{ page.canonical_url }}{{ og_img }}">
+<meta name="twitter:card" content="summary_large_image">
+{%- endif %}
+{%- if page.meta.zh %}
+<link rel="alternate" hreflang="zh" href="{{ page.meta.zh | e }}">
+{%- endif %}

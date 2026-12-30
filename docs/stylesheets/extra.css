@@ -3321,3 +3321,227 @@ html[data-sweep-d] body article.md-content__inner.sweep-home-body.sweep-zh-body 
   margin-left: 0;
   margin-right: 0;
 }
+
+/* ─── TUTORIALS ─────────────────────────────────────────────────────────
+   docs/tutorials/: the index (cards per part) and each tutorial page
+   through overrides/tutorial.html (kicker, lede, meta chips, hero figure,
+   "Try it" box, previous / next cards). The series' figures are drawn
+   4 inches wide for phones, so on the web they are capped near their
+   natural size instead of stretched to the 820 px column.
+   ─────────────────────────────────────────────────────────────────────── */
+[data-sweep-d] .tut-head { margin: 0 0 1.4rem; }
+[data-sweep-d] .md-typeset .tut-kicker {
+  margin: 0 0 0.5rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sw-teal);
+}
+[data-sweep-d] .md-typeset .tut-head h1 { margin: 0 0 0.6rem; }
+[data-sweep-d] .md-typeset .tut-lede {
+  margin: 0 0 1rem;
+  font-size: 1.08rem;
+  line-height: 1.5;
+  color: var(--md-default-fg-color--light);
+}
+[data-sweep-d] .md-typeset ul.tut-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-sweep-d] .md-typeset ul.tut-meta > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--sw-rule);
+  border-radius: 999px;
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--md-default-fg-color--light);
+}
+[data-sweep-d] .md-typeset ul.tut-meta > li a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+[data-sweep-d] .md-typeset ul.tut-meta svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: currentColor;
+  flex: none;
+}
+[data-sweep-d] .md-typeset ul.tut-meta--index { margin-bottom: 2rem; }
+
+/* Figures: centred and shown at a width where the text inside the figure
+   is about as large as the body text. The series draws figures 4 inches wide
+   with 11 pt labels (440 px); `tut-fig--wide` is for the 6.4-inch figures
+   with 13 pt labels of tutorial 1 (580 px). On phones they fill the column. */
+[data-sweep-d] .md-typeset figure.tut-fig {
+  display: block;
+  max-width: 440px;
+  margin: 1.6rem auto;
+}
+[data-sweep-d] .md-typeset figure.tut-fig--wide { max-width: 580px; }
+[data-sweep-d] .md-typeset figure.tut-fig--hero { margin: 0.4rem auto 2rem; }
+[data-sweep-d] .md-typeset figure.tut-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  border-radius: 8px;
+  background: #fff;
+}
+[data-sweep-d] .md-typeset figure.tut-fig > p { margin: 0; }
+[data-sweep-d] .md-typeset figure.tut-fig figcaption {
+  max-width: none;
+  margin: 0.6rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  font-style: normal;
+  text-align: left;
+  color: var(--md-default-fg-color--light);
+}
+
+/* "Try it": a teal box like `tip`, titled in the admonition style. */
+[data-sweep-d] .md-typeset .admonition.try {
+  background: color-mix(in srgb, var(--sw-teal) 10%, transparent);
+}
+[data-sweep-d] .md-typeset .admonition.try > .admonition-title { color: var(--sw-teal); }
+[data-sweep-d] .md-typeset .admonition.try ul { margin-top: 0; margin-bottom: 0; }
+
+/* Previous / next cards at the foot of a tutorial. */
+[data-sweep-d] .md-typeset .tut-next {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 0.8rem;
+  margin: 2.6rem 0 1.2rem;
+}
+[data-sweep-d] .md-typeset .tut-next__card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--sw-rule);
+  border-radius: 14px;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+[data-sweep-d] .md-typeset a.tut-next__card:hover { border-color: var(--sw-accent); }
+[data-sweep-d] .md-typeset .tut-next__card--next {
+  grid-column: 2;
+  background: color-mix(in srgb, var(--sw-accent) 6%, transparent);
+  border-color: transparent;
+}
+[data-sweep-d] .md-typeset .tut-next__card--soon { background: var(--sw-card); }
+[data-sweep-d] .md-typeset .tut-next__label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sw-accent);
+}
+[data-sweep-d] .md-typeset .tut-next__title { font-weight: 600; font-size: 0.86rem; }
+[data-sweep-d] .md-typeset .tut-next__text {
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--md-default-fg-color--light);
+}
+@media screen and (max-width: 44.9375em) {
+  [data-sweep-d] .md-typeset .tut-next { grid-template-columns: 1fr; }
+  [data-sweep-d] .md-typeset .tut-next__card--next { grid-column: 1; grid-row: 1; }
+}
+
+/* Index: one block per part, cards with the hero figure as thumbnail. */
+[data-sweep-d] .md-typeset .tut-part { margin: 0 0 2.4rem; }
+[data-sweep-d] .md-typeset .tut-part__head { margin: 0 0 1rem; }
+[data-sweep-d] .md-typeset .tut-part__num {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sw-teal);
+}
+[data-sweep-d] .md-typeset .tut-part__head h2 { margin: 0.2rem 0 0.3rem; }
+[data-sweep-d] .md-typeset .tut-part__head p {
+  margin: 0;
+  color: var(--md-default-fg-color--light);
+}
+[data-sweep-d] .md-typeset .tut-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.9rem;
+}
+[data-sweep-d] .md-typeset a.tut-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "img img" "num title" "text text";
+  align-items: baseline;
+  column-gap: 0.5rem;
+  padding: 0.6rem 0.6rem 0.9rem;
+  border: 1px solid var(--sw-rule);
+  border-radius: 14px;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+[data-sweep-d] .md-typeset a.tut-card:hover { border-color: var(--sw-accent); transform: translateY(-2px); }
+[data-sweep-d] .md-typeset a.tut-card img {
+  grid-area: img;
+  width: 100%;
+  height: 8.5rem;
+  margin: 0 0 0.6rem;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 8px;
+}
+[data-sweep-d] .md-typeset .tut-card__num {
+  grid-area: num;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--sw-teal);
+}
+[data-sweep-d] .md-typeset .tut-card__title { grid-area: title; font-weight: 600; font-size: 0.82rem; line-height: 1.35; }
+[data-sweep-d] .md-typeset .tut-card__text {
+  grid-area: text;
+  margin-top: 0.3rem;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--md-default-fg-color--light);
+}
+[data-sweep-d] .md-typeset ul.tut-roadmap { margin: 0; padding: 0; list-style: none; }
+[data-sweep-d] .md-typeset ul.tut-roadmap > li {
+  display: grid;
+  grid-template-columns: 4rem 1fr;
+  margin: 0;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--sw-rule);
+  color: var(--md-default-fg-color--light);
+}
+[data-sweep-d] .md-typeset .tut-roadmap__num {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 2.1;
+  color: var(--sw-teal);
+}
+[data-sweep-d] .md-typeset ul.tut-roadmap b { color: var(--md-default-fg-color); }
+[data-sweep-d] .md-typeset .tut-part__head h2 a { color: inherit; }
+[data-sweep-d] .md-typeset .tut-part__head h2 a:hover { color: var(--sw-accent); }
+[data-sweep-d] .md-typeset .tut-note {
+  margin-top: 1.4rem;
+  font-size: 0.72rem;
+  color: var(--md-default-fg-color--lighter);
+}
