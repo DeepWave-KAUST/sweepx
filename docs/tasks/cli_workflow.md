@@ -95,7 +95,7 @@ works for environments where you want to launch ranks yourself.
 | `--receiver-z-byte INT` | 0-based byte for gz | OBN nodes whose depth lives in non-standard byte |
 | `--source-z-byte INT` | 0-based byte for source-z | Same idea for source side |
 | `--byte-map KEY=BYTE` | Override any rev1 standard byte | Custom acquisition formats |
-| `--coord-scalar FLOAT` | Override SEG-Y coord scalar | When per-trace scalar is wrong |
+| `--coord-scalar FLOAT` | Override SEG-Y coord scalar (positive = multiplier, negative = divisor) | When per-trace scalar is wrong |
 | `--files-from PATH` | Whitelist file (one path per line) | Restrict to a curated subset |
 
 ### Output

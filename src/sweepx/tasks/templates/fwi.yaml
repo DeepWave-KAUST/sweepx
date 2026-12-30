@@ -116,7 +116,7 @@ geometry:
 #                                   # Without it model x = header x and y is ignored.
 #   source_depth_m_override: 6.0    # constant depths when the depth bytes (49-52 / 53-56) are empty
 #   receiver_depth_m_override: 10.0
-#   coord_scalar_override: null     # replace the header coordinate scalar (bytes 71-72)
+#   coord_scalar_override: null     # replace the header coordinate scalar (bytes 71-72; negative = divisor)
 #   # obs.segy must name the same file with the same byte_map / overrides / line_frame.
 # geometry:
 #   kind: from_segy_index           # pre-built sweepx.io.SEGYIndex (multi-file)

@@ -350,13 +350,15 @@ def _scan_one_file(
             rz_raw[i] = struct.unpack(">i", h[byte_map["receiver_depth"]:byte_map["receiver_depth"] + 4])[0]
 
         # Apply coord scalar: negative = divisor, positive = multiplier, 0 → 1.
+        # An override replaces the header value, so it follows the same convention.
         scale_per_trace = coord_scale.astype(np.float64)
+        if coord_scalar_override is not None:
+            scale_per_trace = np.full_like(scale_per_trace, float(coord_scalar_override))
         factor = np.where(
             scale_per_trace == 0, 1.0,
-            np.where(scale_per_trace > 0, scale_per_trace, 1.0 / np.abs(scale_per_trace)),
+            np.where(scale_per_trace > 0, scale_per_trace,
+                     1.0 / np.abs(np.where(scale_per_trace == 0, 1.0, scale_per_trace))),
         )
-        if coord_scalar_override is not None:
-            factor = np.full_like(factor, float(coord_scalar_override))
 
         sx_m = sx_raw.astype(np.float64) * factor
         sy_m = sy_raw.astype(np.float64) * factor
@@ -413,9 +415,10 @@ def build_segy_index(
         If the SEG-Y file's depth bytes are zero (or unreliable), use these
         instead. Common case for marine streamers.
     coord_scalar_override
-        If set, ignore the per-trace ``coord_scalar`` field and apply this
-        constant multiplier to (sx, sy, rx, ry). Use when you know the
-        files have inconsistent or wrong scalar values.
+        If set, use this value for every trace in place of the ``coord_scalar``
+        header field, with the SEG-Y meaning: positive = multiplier, negative =
+        divisor, 0 = 1, so ``-100`` and ``0.01`` both read centimetres. Use when
+        you know the files have inconsistent or wrong scalar values.
     num_workers
         Parallel header-scan workers. ``find -name "*.sgy" | wc -l`` is a
         good upper bound; 4-8 is typical for SSD / Lustre.
