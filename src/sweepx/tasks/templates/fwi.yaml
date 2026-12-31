@@ -412,6 +412,11 @@ water:
 # ═══ Smoothness regularization (TV-style prior on vp) ═════════════════════════
 # smooth_regularization:
 #   weight: 0.0                     # 0 = off; raise to penalize roughness
+#                                   # one weight for all stages, while the data loss
+#                                   # changes with the band: in one 2-D test 0.1 was
+#                                   # 0.09x the data loss at 3-8 Hz but 19x at 1-4 Hz,
+#                                   # and the 1-4 Hz stage only smoothed the model.
+#                                   # The logged loss leaves this term out.
 #   order: first                    # first | second | both | mixed | first_second
 #   x_weight: 1.0
 #   z_weight: 1.0
@@ -471,6 +476,16 @@ show_every: 5                      # console-log cadence
 # bandpass-filtered obs. Low-freq / coarse-grid first fights cycle-skip, and
 # a coarse grid is cheap: 2x the dh is 4x fewer cells in 2-D, and its 2x dt
 # halves the time steps.
+# Match dh_m to the band, and check the near surface. Sources, receivers and
+# the seabed snap to the stage grid, and a free surface sits about 0.9 dh_m
+# above row 0, so shallow sources and receivers change depth with dh_m. In one
+# 2-D test (12.5 m deep, 3-8 Hz) a 50 m grid put them 45 m below the surface
+# instead of 24 m: amplitudes 2.7x too large, arrivals 38 ms late, the true
+# model fitted worse than the start model, and the inversion failed. With the
+# depths and the ghost corrected it recovered. Before a run, model a few shots
+# on the stage grid and on a finer one, and compare amplitudes and arrival
+# times. Check smooth_regularization.weight too (see there): the data loss of
+# a low band is small.
 # A dh_m grid samples the native model at i*dh_m (where geometry snaps) and
 # spans its whole extent: ceil((n-1)*grid.dh/dh_m)+1 points per axis.
 # A stage INHERITS every grid value it does not set from the stage before it
