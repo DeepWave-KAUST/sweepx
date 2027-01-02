@@ -158,9 +158,10 @@ def _on_the_compiled_backend(tmp_path, capsys, name, **changes):
 _ON = {"illumination_precondition": {"enabled": True, "relative_epsilon": 1.0e-3}}
 
 
-def test_grid_mode_asks_the_solver_for_illumination(tmp_path, monkeypatch):
-    """The compiled backend computes illumination only when asked; the grid
-    path did not ask, and did not say so."""
+@pytest.mark.parametrize("mode", ["grid", "two_pass_full", "two_pass_chunked"])
+def test_the_solver_is_asked_for_illumination(tmp_path, monkeypatch, mode):
+    """The compiled backend computes illumination only when asked. The two-pass
+    step and then the grid path each went without asking, and did not say so."""
     from sweepx.tasks.tasks import fwi
 
     asked = []
@@ -168,7 +169,11 @@ def test_grid_mode_asks_the_solver_for_illumination(tmp_path, monkeypatch):
     monkeypatch.setattr(fwi, "_accumulate_illumination", lambda solver, *sums: (
         asked.append(getattr(solver, "compute_illumination", False)),
         accumulate(solver, *sums))[1])
-    _run(tmp_path, "fwi", epochs=1, **_ON)
+    changes = {} if mode == "grid" else {"reparam": {
+        "kind": "velocity_inr", "hidden_features": 16, "hidden_layers": 1,
+        "vp_mean": 0.0, "vp_std": 50.0, "lr": 1.0e-4, "backward_mode": mode,
+        "hash": {"enabled": False}}}
+    _run(tmp_path, "fwi", epochs=1, **_ON, **changes)
     assert asked and all(asked)
 
 
