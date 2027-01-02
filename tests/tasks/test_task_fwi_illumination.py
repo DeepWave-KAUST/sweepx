@@ -158,6 +158,11 @@ def _on_the_compiled_backend(tmp_path, capsys, name, **changes):
 _ON = {"illumination_precondition": {"enabled": True, "relative_epsilon": 1.0e-3}}
 
 
+_REPARAM = {"kind": "velocity_inr", "hidden_features": 16, "hidden_layers": 1,
+            "vp_mean": 0.0, "vp_std": 50.0, "lr": 1.0e-4,
+            "backward_mode": "two_pass_full", "hash": {"enabled": False}}
+
+
 @pytest.mark.parametrize("mode", ["grid", "two_pass_full", "two_pass_chunked"])
 def test_the_solver_is_asked_for_illumination(tmp_path, monkeypatch, mode):
     """The compiled backend computes illumination only when asked. The two-pass
@@ -169,10 +174,8 @@ def test_the_solver_is_asked_for_illumination(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(fwi, "_accumulate_illumination", lambda solver, *sums: (
         asked.append(getattr(solver, "compute_illumination", False)),
         accumulate(solver, *sums))[1])
-    changes = {} if mode == "grid" else {"reparam": {
-        "kind": "velocity_inr", "hidden_features": 16, "hidden_layers": 1,
-        "vp_mean": 0.0, "vp_std": 50.0, "lr": 1.0e-4, "backward_mode": mode,
-        "hash": {"enabled": False}}}
+    changes = {} if mode == "grid" else {
+        "reparam": {**_REPARAM, "backward_mode": mode}}
     _run(tmp_path, "fwi", epochs=1, **_ON, **changes)
     assert asked and all(asked)
 
@@ -222,3 +225,15 @@ def test_no_illumination_leaves_the_gradient_alone():
     grad = torch.tensor([1.0, 2.0, 3.0])
     assert _apply_illumination_precond(grad, 4 * one, one, eps=1.0e-12, exponent=0.5)
     torch.testing.assert_close(grad, torch.tensor([0.5, 1.0, 1.5]))
+
+
+@pytest.mark.parametrize("reparam", [None, _REPARAM], ids=["grid", "two_pass"])
+def test_smoothing_beside_illumination_warns_once(tmp_path, capsys, reparam):
+    """The data gradient is divided, the smoothing gradient is not."""
+    said = "smooth_regularization is not scaled by the illumination"
+    smooth = {"smooth_regularization": {"weight": 0.1}, "reparam": reparam}
+    _, both = _on_the_compiled_backend(tmp_path, capsys, "both", **_ON, **smooth)
+    assert both.count(said) == 1
+    _, only = _on_the_compiled_backend(tmp_path, capsys, "only", reparam=reparam, **_ON)
+    _, none = _on_the_compiled_backend(tmp_path, capsys, "none", **smooth)
+    assert said not in only and said not in none

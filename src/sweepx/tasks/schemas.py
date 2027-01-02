@@ -1514,6 +1514,12 @@ class IlluminationPreconditionSpec(_Forbid):
     for Acoustic, Acoustic3D and ViscoAcoustic; where the solver returns none,
     or zero everywhere, the gradient is left alone and the run says so once.
 
+    ``smooth_regularization`` is not scaled by the illumination: its gradient
+    is added after the division, which can shrink the data gradient by orders
+    of magnitude. Tune its weight again when turning this on. A conventional
+    grid-model run did not apply the precondition before, so an old
+    configuration with both blocks gives a very different model now.
+
     Active for both grid-mode and reparam-mode FWI. In reparam mode the
     division is applied to the leaf gradient (``base_leaf.grad``) BEFORE
     the second-pass back-prop through the network — i.e. the network

@@ -185,6 +185,7 @@ def main():
     print(f"Initial RMSE: {init_rmse:.2f} m/s   (target: Gaussian anomaly +200 m/s)")
 
     solver = build_solver((nz, nx), dev, dt, dh)
+    solver.compute_illumination = True      # off by default; run_fwi divides by it
     sources, receivers = build_geometry(nz, nx, n_shots=11)
     t = np.arange(0, nt * dt, dt, dtype=np.float32)
     wave = ricker(t - delay, f=fm).astype(np.float32)

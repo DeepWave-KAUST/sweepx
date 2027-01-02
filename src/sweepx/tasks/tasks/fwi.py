@@ -31,7 +31,9 @@ from sweepx.tasks._helpers.illumination import (
     _accumulate_illumination,
     _apply_illumination_precond,
     _NO_ILLUMINATION,
+    _mean_abs,
     _warn_illumination_unused,
+    _warn_smoothing_not_scaled,
 )
 from sweepx.tasks._helpers.loss import (
     _loss_sum,
@@ -2025,6 +2027,20 @@ class FWIRunnerMixin:
             _warn_illumination_unused(why)
             self._illum_warned = True
 
+    def _gradient_before_illumination(self, c: _StepInputs, grad) -> float | None:
+        """Mean |grad| for the smoothing warning; None when it is not due."""
+        if (grad is None or c.tv_prior is None or not c.smooth_weight > 0.0
+                or not c.dist_info.is_root
+                or getattr(self, "_illum_smoothing_warned", False)):
+            return None
+        return _mean_abs(grad)
+
+    def _warn_smoothing_once(self, before: float | None, grad) -> None:
+        """Say once, on root, that the smoothing weight was not scaled along."""
+        if before is not None:
+            _warn_smoothing_not_scaled(before, _mean_abs(grad))
+            self._illum_smoothing_warned = True
+
     def _keep_last_chunk_for_qc(self, c: _StepInputs, chunk, syn, obs_chunk) -> None:
         """Keep the step's last chunk (syn / obs on the CPU) for QC reuse, so
         ``_run_epoch_qc_safe._extract`` need not run a fresh forward. Only the
@@ -2143,12 +2159,15 @@ class FWIRunnerMixin:
                     _dist.all_reduce_sum_inplace(sill_sum, dist_info)
                     _dist.all_reduce_sum_inplace(rill_sum, dist_info)
                 vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
+                before = self._gradient_before_illumination(c, vp_grad)
                 applied = _apply_illumination_precond(
                     vp_grad, sill_sum, rill_sum,
                     eps=illum_spec.epsilon, exponent=illum_spec.exponent,
                     relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                 )
-                if not applied:
+                if applied:
+                    self._warn_smoothing_once(before, vp_grad)
+                else:
                     self._warn_illumination_once(
                         dist_info, _NO_ILLUMINATION if vp_grad is not None else
                         "it acts on vp, and this run has no vp gradient.")
@@ -2267,11 +2286,14 @@ class FWIRunnerMixin:
                 if sill_sum is not None and rill_sum is not None:
                     _dist.all_reduce_sum_inplace(sill_sum, dist_info)
                     _dist.all_reduce_sum_inplace(rill_sum, dist_info)
-                if not _apply_illumination_precond(
+                before = self._gradient_before_illumination(c, v_grad)
+                if _apply_illumination_precond(
                     v_grad, sill_sum, rill_sum,
                     eps=illum_spec.epsilon, exponent=illum_spec.exponent,
                     relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                 ):
+                    self._warn_smoothing_once(before, v_grad)
+                else:
                     self._warn_illumination_once(dist_info, _NO_ILLUMINATION)
             # Smoothing prior: add ∂(w·TV)/∂v to the (illum-preconditioned)
             # leaf gradient BEFORE pushing it through the network — matches the

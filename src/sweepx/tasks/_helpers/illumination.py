@@ -76,6 +76,20 @@ def _apply_illumination_precond(
     return True
 
 
+def _mean_abs(grad) -> float:
+    return float(grad.detach().abs().mean())
+
+
+def _warn_smoothing_not_scaled(before: float, after: float) -> None:
+    """``before`` / ``after``: mean |vp data gradient| around the precondition."""
+    ratio = f"{before / after:.1e}" if after > 0.0 else "?"
+    print("[illum] WARN: smooth_regularization is not scaled by the illumination. "
+          "illumination_precondition divided the data gradient by about "
+          f"{ratio} on this step (mean |g| {before:.1e} -> {after:.1e}) and the "
+          "smoothing gradient is added after it, unscaled: a weight tuned "
+          "without illumination has to be tuned again.", flush=True)
+
+
 def _warn_illumination_unused(why: str) -> None:
     print("[illum] WARN: illumination_precondition is enabled but the gradient "
           f"is NOT preconditioned: {why}", flush=True)
