@@ -37,13 +37,17 @@ def _accumulate_illumination(solver, sill_sum, rill_sum):
 def _apply_illumination_precond(
     grad_tensor, sill_sum, rill_sum, *, eps: float, exponent: float,
     relative_epsilon: float | None = None,
-) -> None:
-    """Divide ``grad_tensor`` in place by ``(S·R + eps)**exponent``.
+) -> bool:
+    """Divide ``grad_tensor`` in place by ``(S·R + eps)**exponent``; returns
+    whether it did.
 
     Shapes must match (the illumination buffers are allocated by the
     backend to match the unpadded velocity tensor). No-op when either
     buffer is ``None`` (no chunk produced illumination, e.g. all chunks
-    were empty on this rank).
+    were empty on this rank), or when ``S·R`` is zero everywhere: that is
+    what the solver returns for an equation without illumination kernels, and
+    dividing by it would only scale the gradient by ``eps**-exponent``
+    against the priors added after it.
 
     ``relative_epsilon`` (when set) replaces the absolute ``eps`` with a
     water level ``relative_epsilon * max(S·R)`` recomputed here at every
@@ -55,12 +59,12 @@ def _apply_illumination_precond(
     import torch
 
     if sill_sum is None or rill_sum is None or grad_tensor is None:
-        return
+        return False
     sr_raw = sill_sum * rill_sum
+    if not bool((sr_raw != 0).any()):   # NaN counts as illumination: keep it visible
+        return False
     if relative_epsilon is not None:
         eps = float(relative_epsilon) * float(sr_raw.max())
-        if eps <= 0.0:  # all-zero illumination -> nothing to precondition
-            return
     sr = sr_raw + float(eps)
     if abs(exponent - 1.0) < 1.0e-12:
         scale = 1.0 / sr
@@ -69,3 +73,14 @@ def _apply_illumination_precond(
     else:
         scale = 1.0 / torch.pow(sr, float(exponent))
     grad_tensor.mul_(scale)
+    return True
+
+
+def _warn_illumination_unused(why: str) -> None:
+    print("[illum] WARN: illumination_precondition is enabled but the gradient "
+          f"is NOT preconditioned: {why}", flush=True)
+
+
+_NO_ILLUMINATION = (
+    "the solver returned no illumination (none, or zero everywhere). The "
+    "compiled backend computes it for Acoustic, Acoustic3D and ViscoAcoustic.")

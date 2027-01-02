@@ -38,6 +38,8 @@ from sweepx.tasks._helpers.dd import (
 from sweepx.tasks._helpers.illumination import (
     _accumulate_illumination,
     _apply_illumination_precond,
+    _NO_ILLUMINATION,
+    _warn_illumination_unused,
 )
 from sweepx.tasks._helpers.loss import (
     _compute_loss,
@@ -1440,7 +1442,8 @@ class PlanStreamingFWIMixin:
                 torch.cuda.synchronize(dev)
         illum_spec = getattr(spec, "illumination_precondition", None)
         illum_on = bool(illum_spec is not None and illum_spec.enabled)
-        if illum_on and getattr(spec.backend, "impl", "eager") == "eager":
+        illum_warned = illum_on and getattr(spec.backend, "impl", "eager") == "eager"
+        if illum_warned:
             print("[illum] WARN: eager backend does not populate solver "
                   "illumination buffers; precondition is a no-op.")
         # perf/acoustic-bwd-skip-illum (3d6fe97): c-backend illumination is now
@@ -2317,11 +2320,14 @@ class PlanStreamingFWIMixin:
                                          _acc["i"] / _acc["n"])
                             print(f"[graddump] mean over n={_acc['n']} iters",
                                   flush=True)
-                    _apply_illumination_precond(
+                    applied = _apply_illumination_precond(
                         target_grad, sill, rill,
                         eps=illum_spec.epsilon, exponent=illum_spec.exponent,
                         relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                     )
+                    if not (applied or illum_warned) and dist_info.is_root:
+                        _warn_illumination_unused(_NO_ILLUMINATION)
+                        illum_warned = True
                     if _DG and epoch == 0:
                         _np.save(_dd + "/grad_precond.npy",
                                  target_grad.detach().cpu().numpy())

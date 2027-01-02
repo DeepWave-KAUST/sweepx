@@ -28,6 +28,8 @@ from sweepx.tasks._helpers.dd import (
 from sweepx.tasks._helpers.illumination import (
     _accumulate_illumination,
     _apply_illumination_precond,
+    _NO_ILLUMINATION,
+    _warn_illumination_unused,
 )
 from sweepx.tasks._helpers.model import _solver_models
 from sweepx.tasks._helpers.plan_apply import _normalize_fwi_init_models
@@ -1062,14 +1064,12 @@ class FreqselRunnerMixin:
                         dist.all_reduce(sill_sum)
                         dist.all_reduce(rill_sum)
                 if illum_on:
-                    _apply_illumination_precond(
+                    applied = _apply_illumination_precond(
                         g, sill_sum, rill_sum, eps=float(illum_spec.epsilon),
                         exponent=float(illum_spec.exponent),
                         relative_epsilon=getattr(illum_spec, "relative_epsilon", None))
-                    if it == 0 and rank == 0 and sill_sum is None:
-                        print("[freqsel] WARN illum on but solver illumination "
-                              "is None (compute_illumination not honored?) — "
-                              "precond is a NO-OP", flush=True)
+                    if it == 0 and rank == 0 and not applied:
+                        _warn_illumination_unused(_NO_ILLUMINATION)
                 g[water_t] = 0.0
                 if use_reparam:
                     net.backward_velocity_gradient(g, chunk_rows=chunk_rows)

@@ -403,6 +403,8 @@ water:
 #  length, pools and band)
 
 # ═══ Illumination preconditioning (diagonal pseudo-Hessian) ═══════════════════
+# Divides the vp gradient only. impl: c, and Acoustic / Acoustic3D /
+# ViscoAcoustic; elsewhere it does nothing and the run warns once.
 # illumination_precondition:
 #   enabled: true
 #   exponent: 0.5                   # 0.5 = sqrt-illum (OBN default); 1.0 = full
