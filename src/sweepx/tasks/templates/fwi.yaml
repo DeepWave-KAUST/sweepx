@@ -403,6 +403,11 @@ water:
 #  length, pools and band)
 
 # ═══ Illumination preconditioning (diagonal pseudo-Hessian) ═══════════════════
+# Divides the vp gradient only. impl: c, and Acoustic / Acoustic3D /
+# ViscoAcoustic; elsewhere it does nothing and the run warns once.
+# smooth_regularization is NOT scaled along: tune its weight again when turning
+# this on. Grid-model runs did not apply it before, so an old configuration
+# with both blocks gives a very different model now.
 # illumination_precondition:
 #   enabled: true
 #   exponent: 0.5                   # 0.5 = sqrt-illum (OBN default); 1.0 = full

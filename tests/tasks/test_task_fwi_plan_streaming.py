@@ -734,8 +734,7 @@ def _cuda() -> bool:
     return torch.cuda.is_available()
 
 
-@pytest.mark.skipif(not _cuda(), reason="solver illumination needs impl='c' (a GPU)")
-def test_plan_streaming_stage_solver_keeps_illumination(tmp_path, monkeypatch):
+def test_plan_streaming_stage_solver_keeps_illumination(tmp_path, monkeypatch, capsys):
     """Every per-stage solver computes illumination when the precondition is on.
 
     The c backend computes it only on request, and the request was made once,
@@ -748,19 +747,28 @@ def test_plan_streaming_stage_solver_keeps_illumination(tmp_path, monkeypatch):
     precond = ps._apply_illumination_precond
 
     def spy(grad, sill, rill, **kwargs):
-        seen.append(sill is not None and rill is not None)
-        return precond(grad, sill, rill, **kwargs)
+        seen.append(precond(grad, sill, rill, **kwargs))
+        return seen[-1]
 
+    solvers = []
+    build = ps._build_solver
+    monkeypatch.setattr(ps, "_build_solver", lambda *a, **k: (
+        solvers.append(build(*a, **k)), solvers[-1])[1])
     monkeypatch.setattr(ps, "_apply_illumination_precond", spy)
     spec = _synthetic_stage_spec(tmp_path, [
         {"epochs": 2, "dh_m": 100.0, "bandpass": _BAND_LO},
         {"epochs": 2, "dh_m": 50.0, "bandpass": _BAND_HI}],
-        illumination_precondition={"enabled": True, "relative_epsilon": 1.0e-3})
-    spec["device"] = "cuda"
+        illumination_precondition={"enabled": True, "relative_epsilon": 1.0e-3},
+        smooth_regularization={"weight": 1.0e-3})
+    spec["device"] = "cuda" if _cuda() else "cpu"
     spec["backend"] = {"impl": "c", "use_ckpt": False}
     result = TaskRunner().run(load_task(_write(spec, tmp_path / "stage_illum.yaml")))
     assert result.status.state == "success", result.status.error
+    if solvers[-1].impl != "c":
+        pytest.skip("no compiled sweep core for this device")
     assert seen == [True] * 4
+    assert capsys.readouterr().out.count(
+        "smooth_regularization is not scaled by the illumination") == 1
 
 
 def _illumination_spec(tmp_path: Path, per_crg: bool, epochs: int = 2) -> dict:

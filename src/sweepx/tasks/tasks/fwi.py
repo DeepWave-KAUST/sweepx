@@ -30,6 +30,10 @@ from sweepx.tasks._helpers.geometry import (
 from sweepx.tasks._helpers.illumination import (
     _accumulate_illumination,
     _apply_illumination_precond,
+    _NO_ILLUMINATION,
+    _mean_abs,
+    _warn_illumination_unused,
+    _warn_smoothing_not_scaled,
 )
 from sweepx.tasks._helpers.loss import (
     _loss_sum,
@@ -373,8 +377,10 @@ def _enable_backward_illumination(spec, solver) -> None:
     """Turn on the c-backend's opt-in backward illumination on ``solver`` when
     illumination_precondition is active; otherwise
     ``solver.source_illumination`` stays None and the precondition silently
-    no-ops. Harmless on older cores (plain attr, ignored)."""
-    if getattr(getattr(spec, "illumination_precondition", None), "enabled", False):
+    no-ops. Harmless on older cores (plain attr, ignored). L-BFGS steps from
+    its own closure, which never preconditions: nothing to compute for it."""
+    if (getattr(getattr(spec, "illumination_precondition", None), "enabled", False)
+            and spec.optimizer.kind != "lbfgs"):
         try:
             solver.compute_illumination = True
         except Exception:
@@ -403,6 +409,7 @@ def _chunk_inputs(c: _StepInputs, chunk_idx):
     chunk_rec = c.receivers[chunk_idx]
     if c.local_window_ctx is None:
         if c.reparam_net is None:
+            _enable_backward_illumination(c.spec, c.solver)
             return c.inv_in_order, c.solver, chunk_src, chunk_rec
         return (_models_with_vp(c.inv_by_name, c.reparam_net()),
                 c.solver, chunk_src, chunk_rec)
@@ -1952,6 +1959,10 @@ class FWIRunnerMixin:
 
         if spec.optimizer.kind == "lbfgs":
             # LBFGS in single-process only (the runner blocks dist + LBFGS earlier).
+            if spec.illumination_precondition is not None and spec.illumination_precondition.enabled:
+                self._warn_illumination_once(
+                    dist_info, "L-BFGS steps from its own closure, which never "
+                    "uses it. Use adam or sgd, or turn it off.")
             return self._fwi_lbfgs_step(c, nshots)
 
         # Adam / SGD path. Two top-level branches:
@@ -2000,7 +2011,7 @@ class FWIRunnerMixin:
         runs_eager = (getattr(spec.backend, "impl", "eager") == "eager"
                       or getattr(solver, "impl", "c") != "c")
         if dist_info.is_root and runs_eager:
-            if not getattr(self, "_illum_eager_warned", False):
+            if not getattr(self, "_illum_warned", False):
                 print(
                     "[illum] WARN: illumination_precondition is enabled but "
                     "the solver runs impl='eager' — the eager autograd backend "
@@ -2008,7 +2019,27 @@ class FWIRunnerMixin:
                     "receiver_illumination, so the precondition is a no-op. "
                     "impl='c' (a CUDA GPU, or the CPU host core on Linux) is the production path."
                 )
-                self._illum_eager_warned = True
+                self._illum_warned = True
+
+    def _warn_illumination_once(self, dist_info, why: str) -> None:
+        """Say once, on root, that illumination_precondition did nothing."""
+        if dist_info.is_root and not getattr(self, "_illum_warned", False):
+            _warn_illumination_unused(why)
+            self._illum_warned = True
+
+    def _gradient_before_illumination(self, c: _StepInputs, grad) -> float | None:
+        """Mean |grad| for the smoothing warning; None when it is not due."""
+        if (grad is None or c.tv_prior is None or not c.smooth_weight > 0.0
+                or not c.dist_info.is_root
+                or getattr(self, "_illum_smoothing_warned", False)):
+            return None
+        return _mean_abs(grad)
+
+    def _warn_smoothing_once(self, before: float | None, grad) -> None:
+        """Say once, on root, that the smoothing weight was not scaled along."""
+        if before is not None:
+            _warn_smoothing_not_scaled(before, _mean_abs(grad))
+            self._illum_smoothing_warned = True
 
     def _keep_last_chunk_for_qc(self, c: _StepInputs, chunk, syn, obs_chunk) -> None:
         """Keep the step's last chunk (syn / obs on the CPU) for QC reuse, so
@@ -2128,11 +2159,18 @@ class FWIRunnerMixin:
                     _dist.all_reduce_sum_inplace(sill_sum, dist_info)
                     _dist.all_reduce_sum_inplace(rill_sum, dist_info)
                 vp_grad = inv_by_name.get("vp").grad if "vp" in inv_by_name else None
-                _apply_illumination_precond(
+                before = self._gradient_before_illumination(c, vp_grad)
+                applied = _apply_illumination_precond(
                     vp_grad, sill_sum, rill_sum,
                     eps=illum_spec.epsilon, exponent=illum_spec.exponent,
                     relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
                 )
+                if applied:
+                    self._warn_smoothing_once(before, vp_grad)
+                else:
+                    self._warn_illumination_once(
+                        dist_info, _NO_ILLUMINATION if vp_grad is not None else
+                        "it acts on vp, and this run has no vp gradient.")
         else:
             _dist.all_reduce_grad_sum(
                 [p for p in reparam_net.parameters() if p.grad is not None],
@@ -2248,11 +2286,15 @@ class FWIRunnerMixin:
                 if sill_sum is not None and rill_sum is not None:
                     _dist.all_reduce_sum_inplace(sill_sum, dist_info)
                     _dist.all_reduce_sum_inplace(rill_sum, dist_info)
-                _apply_illumination_precond(
+                before = self._gradient_before_illumination(c, v_grad)
+                if _apply_illumination_precond(
                     v_grad, sill_sum, rill_sum,
                     eps=illum_spec.epsilon, exponent=illum_spec.exponent,
                     relative_epsilon=getattr(illum_spec, "relative_epsilon", None),
-                )
+                ):
+                    self._warn_smoothing_once(before, v_grad)
+                else:
+                    self._warn_illumination_once(dist_info, _NO_ILLUMINATION)
             # Smoothing prior: add ∂(w·TV)/∂v to the (illum-preconditioned)
             # leaf gradient BEFORE pushing it through the network — matches the
             # plan-streaming path's order (illum, then smooth). base_leaf carries

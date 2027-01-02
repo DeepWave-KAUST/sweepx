@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
+import torch
 import yaml
 
 from sweepx.tasks import TaskRunner, load_task
@@ -134,3 +136,104 @@ def test_illumination_with_local_window_rejected(tmp_path):
     assert result.status.state == "failed"
     err = (result.status.error or "").lower()
     assert "local_model_window" in err and "illumination" in err
+
+
+def _run(tmp_path, name, **changes):
+    spec = {**_baseline_fwi_spec(tmp_path), "seed": 7, **changes}
+    result = TaskRunner().run(load_task(_write(spec, tmp_path / f"{name}.yaml")))
+    assert result.status.state == "success", result.status.error
+    return result.task_dir / "output"
+
+
+def _on_the_compiled_backend(tmp_path, capsys, name, **changes):
+    """The run's model, on a GPU or the CPU host core; skips without either."""
+    out = _run(tmp_path, name, backend={"impl": "c", "use_ckpt": False},
+               device="cuda" if torch.cuda.is_available() else "cpu", **changes)
+    text = capsys.readouterr().out
+    if "runs impl='eager'" in text:
+        pytest.skip("no compiled sweep core for this device")
+    return np.load(out / "inverted_vp.npy"), text
+
+
+_ON = {"illumination_precondition": {"enabled": True, "relative_epsilon": 1.0e-3}}
+
+
+_REPARAM = {"kind": "velocity_inr", "hidden_features": 16, "hidden_layers": 1,
+            "vp_mean": 0.0, "vp_std": 50.0, "lr": 1.0e-4,
+            "backward_mode": "two_pass_full", "hash": {"enabled": False}}
+
+
+@pytest.mark.parametrize("mode", ["grid", "two_pass_full", "two_pass_chunked"])
+def test_the_solver_is_asked_for_illumination(tmp_path, monkeypatch, mode):
+    """The compiled backend computes illumination only when asked. The two-pass
+    step and then the grid path each went without asking, and did not say so."""
+    from sweepx.tasks.tasks import fwi
+
+    asked = []
+    accumulate = fwi._accumulate_illumination
+    monkeypatch.setattr(fwi, "_accumulate_illumination", lambda solver, *sums: (
+        asked.append(getattr(solver, "compute_illumination", False)),
+        accumulate(solver, *sums))[1])
+    changes = {} if mode == "grid" else {
+        "reparam": {**_REPARAM, "backward_mode": mode}}
+    _run(tmp_path, "fwi", epochs=1, **_ON, **changes)
+    assert asked and all(asked)
+
+
+def test_grid_mode_preconditions_on_the_compiled_backend(tmp_path, capsys):
+    """On and off give different models (they were the same to the bit)."""
+    on, text = _on_the_compiled_backend(tmp_path, capsys, "on", **_ON)
+    off, _ = _on_the_compiled_backend(tmp_path, capsys, "off")
+    assert "[illum] WARN" not in text
+    assert np.isfinite(on).all() and np.abs(on - off).max() > 0.5     # m/s
+
+
+def test_an_equation_without_illumination_warns_once(tmp_path, capsys):
+    """The compiled core returns zeros for Acoustic1st: the gradient is left
+    alone (1/sqrt(eps) would scale it against the smoothing prior)."""
+    physics = {**_baseline_fwi_spec(tmp_path)["physics"], "equation": "Acoustic1st",
+               "pml_type": "cpmls",
+               "source_type": ["p"], "receiver_type": ["p"]}
+    rho = {"name": "rho", "constant": 2000.0, "shape": [48, 48]}
+    models = {"physics": physics, "init_model": None,
+              "init_models": [{"name": "vp", "path": str(tmp_path / "init.npy")}, rho],
+              "obs": {"synthetic_from_models": [
+                  {"name": "vp", "path": str(tmp_path / "true.npy")}, rho]}}
+    on, text = _on_the_compiled_backend(
+        tmp_path, capsys, "on", illumination_precondition={"enabled": True}, **models)
+    off, _ = _on_the_compiled_backend(tmp_path, capsys, "off", **models)
+    assert text.count("is NOT preconditioned: the solver returned no") == 1
+    np.testing.assert_array_equal(on, off)
+
+
+def test_lbfgs_says_it_does_not_precondition(tmp_path, capsys):
+    _run(tmp_path, "fwi", epochs=1, batchsize=5,
+         optimizer={"kind": "lbfgs", "lr": 1.0}, **_ON)
+    assert "is NOT preconditioned: L-BFGS" in capsys.readouterr().out
+
+
+def test_no_illumination_leaves_the_gradient_alone():
+    from sweepx.tasks._helpers.illumination import _apply_illumination_precond
+
+    zero, one = torch.zeros(3), torch.ones(3)
+    for sums in ((None, None), (zero, one)):
+        for relative in (None, 1.0e-3):
+            grad = torch.tensor([1.0, 2.0, 3.0])
+            assert not _apply_illumination_precond(
+                grad, *sums, eps=1.0e-6, exponent=0.5, relative_epsilon=relative)
+            assert grad.tolist() == [1.0, 2.0, 3.0]
+    grad = torch.tensor([1.0, 2.0, 3.0])
+    assert _apply_illumination_precond(grad, 4 * one, one, eps=1.0e-12, exponent=0.5)
+    torch.testing.assert_close(grad, torch.tensor([0.5, 1.0, 1.5]))
+
+
+@pytest.mark.parametrize("reparam", [None, _REPARAM], ids=["grid", "two_pass"])
+def test_smoothing_beside_illumination_warns_once(tmp_path, capsys, reparam):
+    """The data gradient is divided, the smoothing gradient is not."""
+    said = "smooth_regularization is not scaled by the illumination"
+    smooth = {"smooth_regularization": {"weight": 0.1}, "reparam": reparam}
+    _, both = _on_the_compiled_backend(tmp_path, capsys, "both", **_ON, **smooth)
+    assert both.count(said) == 1
+    _, only = _on_the_compiled_backend(tmp_path, capsys, "only", reparam=reparam, **_ON)
+    _, none = _on_the_compiled_backend(tmp_path, capsys, "none", **smooth)
+    assert said not in only and said not in none
